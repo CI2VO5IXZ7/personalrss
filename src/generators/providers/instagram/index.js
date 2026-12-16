@@ -5,8 +5,9 @@
 // contentHash 说明：
 // 使用 WebCrypto SHA-256 对真实内容（title、descriptionHtml、mediaType、imageUrl、
 // rawImages 的稳定 JSON）生成小写 hex 哈希。明确排除 canonicalId、itemKey、publishedAt、
-// link，使不同 ID 但内容相同的 post 能在二级去重中命中。crypto 优先从 context.crypto 注入，
-// 否则回退到 globalThis.crypto。若所有内容字段均为空，则 contentHash 为空字符串。
+// link。哈希只作为诊断字段，不是唯一键：相同正文、不同原生 ID 必须各自保留。
+// crypto 优先从 context.crypto 注入，否则回退到 globalThis.crypto。
+// 若所有内容字段均为空，则 contentHash 为空字符串。
 
 import { normalizeGeneratorItem } from '../../core/contract.js';
 import {
@@ -129,6 +130,11 @@ function parseItemKey(node) {
 export const instagramProvider = {
   type: 'instagram',
   displayName: 'Instagram',
+  defaultIntervalMinutes: 1,
+  capabilities: Object.freeze({
+    kind: 'social',
+    publicConfigOnly: true
+  }),
 
   validateConfig(config, context) {
     if (config !== undefined && !isPlainObject(config)) {

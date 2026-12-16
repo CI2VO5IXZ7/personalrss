@@ -22,7 +22,8 @@ function applyAllMigrations(db) {
     '0004_post_meta_and_crawl_status.sql',
     '0005_personal_info_hub.sql',
     '0006_rss_secondary_dedupe_indexes.sql',
-    '0007_integrated_output_platform.sql'
+    '0007_integrated_output_platform.sql',
+    '0013_generator_lease_native_id.sql'
   ];
   for (const file of files) {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
@@ -52,7 +53,7 @@ describe('Generator Scheduler', () => {
       type: 'fake',
       displayName: 'Fake Provider',
       validateConfig: vi.fn(),
-      fetchItems: vi.fn(async () => ({ items: [] })),
+      fetchItems: vi.fn(async () => ({ items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } })),
       normalizeItem: vi.fn(async (item) => item),
       buildFeedMeta: vi.fn(async () => ({ title: 'Fake' }))
     };
@@ -63,11 +64,12 @@ describe('Generator Scheduler', () => {
 
   it('handles empty due instances list gracefully', async () => {
     const result = await runDueGenerators(db, service);
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       attempted: 0,
       succeeded: 0,
       failed: 0,
-      errorsRedacted: []
+      errorsRedacted: [],
+      backlog: 0
     });
   });
 
@@ -85,8 +87,8 @@ describe('Generator Scheduler', () => {
     // Verify next refresh times are updated
     const updated1 = await service.get(db, inst1.id);
     const updated2 = await service.get(db, inst2.id);
-    expect(updated1.nextRefreshAt).toBe('2026-07-14T04:10:00.000Z');
-    expect(updated2.nextRefreshAt).toBe('2026-07-14T04:10:00.000Z');
+    expect(updated1.nextRefreshAt).toBe('2026-07-14T04:01:00.000Z');
+    expect(updated2.nextRefreshAt).toBe('2026-07-14T04:01:00.000Z');
 
     // Running again with current clock time should result in 0 attempts
     const result2 = await runDueGenerators(db, service);
@@ -107,7 +109,7 @@ describe('Generator Scheduler', () => {
       // Introduce a tiny delay to allow concurrency overlap
       await new Promise(resolve => setTimeout(resolve, 20));
       activeCount--;
-      return { items: [] };
+      return { items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } };
     });
 
     // Run scheduler with concurrency 2
@@ -127,7 +129,7 @@ describe('Generator Scheduler', () => {
       if (instance.id === inst2.id) {
         throw new Error('Fake fetch failure: token=abcSecret');
       }
-      return { items: [] };
+      return { items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } };
     });
 
     const result = await runDueGenerators(db, service);
@@ -173,7 +175,7 @@ describe('Generator Scheduler', () => {
     const contextsSeen = [];
     fakeProvider.fetchItems.mockImplementation(async (instance, context) => {
       contextsSeen.push(context);
-      return { items: [] };
+      return { items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } };
     });
 
     const baseContext = { db, customVal: 'hello' };
@@ -200,12 +202,13 @@ describe('Generator Scheduler', () => {
 
     const result = await runDueGenerators(db, service, { context: { db, fetch } });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       attempted: 1,
       succeeded: 1,
       failed: 0,
       errorsRedacted: []
     });
+    expect(result.skips.map(skip => skip.reason)).toContain('unregistered_provider');
     expect(fetch).not.toHaveBeenCalled();
     expect(fakeProvider.fetchItems).toHaveBeenCalledTimes(1);
 

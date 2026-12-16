@@ -3,6 +3,7 @@
 // 因此这里必须低频、低并发，并对临时风控做短退避重试；不要把失败冒充为空结果。
 
 import { escapeHtml } from '../../../html.js';
+import { FETCH_ERROR, ProviderFetchError } from '../../core/errors.js';
 
 export const IG_BASE = 'https://www.instagram.com';
 export const IG_APP_ID = '936619743392459';
@@ -18,11 +19,55 @@ export const IG_HEADERS = {
   'sec-fetch-mode': 'cors'
 };
 
-export const RETRYABLE_HTTP_STATUS = new Set([401, 403, 429, 500, 502, 503, 504]);
+export const RETRYABLE_HTTP_STATUS = new Set([500, 502, 503, 504]);
+const SHORT_RETRY_AFTER_SECONDS = 2;
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
-function defaultSleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function abortError() {
+  const error = new Error('The operation was aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
+
+function defaultSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    throwIfAborted(signal);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function pause(sleep, ms, signal) {
+  throwIfAborted(signal);
+  if (!(ms > 0)) return;
+  if (sleep === defaultSleep) {
+    await defaultSleep(ms, signal);
+    return;
+  }
+  let onAbort;
+  try {
+    await Promise.race([
+      Promise.resolve(sleep(ms)),
+      new Promise((_, reject) => {
+        onAbort = () => reject(abortError());
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+      })
+    ]);
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 function defaultGetRandom() {
@@ -60,19 +105,56 @@ function resolveDeps(deps = {}) {
     throw new Error('maxAttempts must be a positive integer');
   }
 
-  return { fetch, sleep, getRandom, maxAttempts };
+  return { fetch, sleep, getRandom, maxAttempts, signal: deps?.signal };
+}
+
+function readRetryAfterSeconds(response) {
+  const raw = response?.headers?.get?.('retry-after');
+  if (raw == null) return null;
+  const trimmed = String(raw).trim();
+  if (trimmed === '') return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) return null;
+  return Math.max(0, Math.ceil((parsed - Date.now()) / 1000));
 }
 
 async function fetchInstagramJson(url, options, deps = {}) {
-  const { fetch, sleep, getRandom, maxAttempts } = resolveDeps(deps);
+  const { fetch, sleep, getRandom, maxAttempts, signal } = resolveDeps(deps);
+  const requestOptions = signal ? { ...options, signal } : options;
 
   let lastError;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const resp = await fetch(url, options);
+    throwIfAborted(signal);
+    const resp = await fetch(url, requestOptions);
 
     if (resp.ok) {
       return resp.json();
+    }
+
+    if (resp.status === 401 || resp.status === 403) {
+      throw new ProviderFetchError(`Instagram API HTTP ${resp.status}`, {
+        category: FETCH_ERROR.RESTRICTED,
+        status: resp.status
+      });
+    }
+
+    if (resp.status === 429) {
+      const retryAfterSeconds = readRetryAfterSeconds(resp);
+      const tooLongToWaitHere = retryAfterSeconds != null && retryAfterSeconds > SHORT_RETRY_AFTER_SECONDS;
+      if (tooLongToWaitHere || attempt === maxAttempts) {
+        throw new ProviderFetchError('Instagram API HTTP 429', {
+          category: FETCH_ERROR.RATE_LIMITED,
+          status: 429,
+          retryAfterSeconds
+        });
+      }
+      const delayMs = retryAfterSeconds != null
+        ? Math.round(retryAfterSeconds * 1000)
+        : retryDelayMs(attempt, getRandom);
+      await pause(sleep, delayMs, signal);
+      continue;
     }
 
     lastError = new Error(`Instagram API HTTP ${resp.status}`);
@@ -81,7 +163,7 @@ async function fetchInstagramJson(url, options, deps = {}) {
       throw lastError;
     }
 
-    await sleep(retryDelayMs(attempt, getRandom));
+    await pause(sleep, retryDelayMs(attempt, getRandom), signal);
   }
 
   throw lastError;
@@ -119,10 +201,24 @@ export function mapNodeToPost(username, node) {
 export async function fetchRawProfile(username, deps = {}) {
   const url = `${IG_BASE}/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`;
   const data = await fetchInstagramJson(url, { headers: IG_HEADERS }, deps);
+  if (data?.require_login || data?.checkpoint_url) {
+    throw new ProviderFetchError('Instagram verification challenge', {
+      category: FETCH_ERROR.RESTRICTED,
+      status: 403
+    });
+  }
   const user = data?.data?.user;
   if (!user) throw new Error('No user data in Instagram API response');
 
-  const edges = user.edge_owner_to_timeline_media?.edges || [];
+  const timeline = user.edge_owner_to_timeline_media;
+  if (!timeline || !Array.isArray(timeline.edges)) {
+    return {
+      nodes: [],
+      meta: { sourceCount: 0, emptyReason: 'anomalous' }
+    };
+  }
+
+  const edges = timeline.edges;
   return {
     nodes: edges.map(({ node }) => node),
     meta: {

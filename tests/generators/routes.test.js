@@ -38,9 +38,28 @@ describe('Generator Routes', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toContain('application/rss+xml');
     expect(res.headers.get('Content-Type')).toContain('charset=utf-8');
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=600');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=30');
+    expect(res.headers.get('ETag')).toMatch(/^W\/"/);
     expect(await res.text()).toBe(mockXml);
     expect(mockService.getFeed).toHaveBeenCalledWith(mockDb, 123, 'https://worker.local/feeds/123.xml');
+  });
+
+  it('returns 304 when If-None-Match matches the feed ETag and still only reads the service', async () => {
+    const mockXml = '<?xml version="1.0" encoding="UTF-8"?><rss>test</rss>';
+    mockService.getFeed.mockResolvedValue(mockXml);
+    const env = { DB: mockDb };
+
+    const first = await router.fetch(new Request('https://worker.local/feeds/123.xml'), env);
+    const etag = first.headers.get('ETag');
+    const second = await router.fetch(new Request('https://worker.local/feeds/123.xml', {
+      headers: { 'If-None-Match': etag }
+    }), env);
+
+    expect(second.status).toBe(304);
+    expect(second.headers.get('ETag')).toBe(etag);
+    expect(second.headers.get('Cache-Control')).toBe('public, max-age=30');
+    expect(await second.text()).toBe('');
+    expect(mockService.getFeed).toHaveBeenCalledTimes(2);
   });
 
   it('serves paused feed when instance exists', async () => {

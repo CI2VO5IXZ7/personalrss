@@ -13,9 +13,9 @@ database_name = "social-rss-bridge-db"
 database_id = "ad708151-17c0-4cab-a4ee-a41033160154"
 migrations_dir = "migrations"
 
-# Cron Triggers — 每 10 分钟触发一次以刷新 Generator 缓存
+# Cron Triggers — 每分钟 tick。是否抓取由实例 interval 与 next_refresh_at 决定。
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["* * * * *"]
 
 [vars]
 CACHE_MAX_POSTS = "100"

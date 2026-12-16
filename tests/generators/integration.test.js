@@ -29,7 +29,8 @@ function applyAllMigrations(db) {
     '0004_post_meta_and_crawl_status.sql',
     '0005_personal_info_hub.sql',
     '0006_rss_secondary_dedupe_indexes.sql',
-    '0007_integrated_output_platform.sql'
+    '0007_integrated_output_platform.sql',
+    '0013_generator_lease_native_id.sql'
   ];
   for (const file of files) {
     db.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
@@ -233,7 +234,8 @@ describe('Generator Integration', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('application/rss+xml; charset=utf-8');
-    expect(res.headers.get('Cache-Control')).toBe('public, max-age=600');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=30');
+    expect(res.headers.get('ETag')).toMatch(/^W\/"/);
 
     const body = await res.text();
     expect(body).toMatch(/^<\?xml version="1.0" encoding="UTF-8"\?>/);
