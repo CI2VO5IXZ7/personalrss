@@ -1,0 +1,68 @@
+{
+  "cases": [
+    {
+      "name": "normal",
+      "posts": [
+        { "id": "1001", "text": "普通短文", "created_at": "Wed Dec 16 12:00:00 +0800 2026", "is_pinned": false }
+      ]
+    },
+    {
+      "name": "empty",
+      "posts": []
+    },
+    {
+      "name": "pinned",
+      "posts": [
+        { "id": "1001", "text": "普通短文", "created_at": "Wed Dec 16 12:00:00 +0800 2026", "is_pinned": true },
+        { "id": "1002", "text": "新帖", "created_at": "Wed Dec 16 12:05:00 +0800 2026", "is_pinned": false }
+      ]
+    },
+    {
+      "name": "repost",
+      "posts": [
+        {
+          "id": "2001",
+          "text": "转发评论",
+          "created_at": "Wed Dec 16 12:06:00 +0800 2026",
+          "retweeted_status": { "id": "1999", "text": "原帖" }
+        }
+      ]
+    },
+    {
+      "name": "longtext",
+      "posts": [
+        { "id": "3001", "text": "长文正文", "is_long_text": true, "created_at": "Wed Dec 16 12:07:00 +0800 2026" }
+      ]
+    },
+    {
+      "name": "video",
+      "posts": [
+        { "id": "4001", "text": "视频", "media_type": "video", "created_at": "Wed Dec 16 12:08:00 +0800 2026" }
+      ]
+    },
+    {
+      "name": "html",
+      "posts": [
+        { "id": "5001", "text": "可见文字<script>alert(1)</script>", "created_at": "Wed Dec 16 12:09:00 +0800 2026" }
+      ]
+    },
+    {
+      "name": "same-text-different-id",
+      "posts": [
+        { "id": "6001", "text": "同一句话", "created_at": "Wed Dec 16 12:10:00 +0800 2026" },
+        { "id": "6002", "text": "同一句话", "created_at": "Wed Dec 16 12:11:00 +0800 2026" }
+      ]
+    },
+    {
+      "name": "missing-time",
+      "posts": [
+        { "id": "7001", "text": "没有时间" }
+      ]
+    }
+  ],
+  "failures": [
+    { "status": 403, "class": "restricted" },
+    { "status": 429, "class": "rate_limited" },
+    { "status": 302, "locationHost": "visitor.passport.weibo.cn", "class": "visitor_challenge" }
+  ]
+}
