@@ -114,7 +114,8 @@ export class GeneratorService {
     }
     if (config !== undefined) {
       const merged = { ...instance.config, ...sanitizeProviderConfig(provider, config) };
-      updates.config = merged;
+      const validated = await provider.validateConfig(merged, { db, instanceKey: instance.instanceKey });
+      updates.config = sanitizeProviderConfig(provider, validated !== undefined ? validated : merged);
     }
     if (Object.keys(updates).length === 0) return instance;
     const updated = await this.repository.updateInstance(db, id, updates);
@@ -153,7 +154,12 @@ export class GeneratorService {
         status: 'active'
       };
       const fetched = await provider.fetchItems(draft, { ...context, signal: controller.signal });
-      const emptyKind = classifyEmpty(fetched || { items: [] });
+      if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched) || !Array.isArray(fetched.items)) {
+        const malformed = new Error('Provider contract error: fetchItems result must contain an items array');
+        malformed.code = 'bad_request';
+        throw malformed;
+      }
+      const emptyKind = classifyEmpty(fetched);
       if (emptyKind === 'anomalous' || emptyKind === 'unattested') {
         throw new RefreshOutcomeError(
           emptyKind === 'anomalous' ? 'anomalous empty result' : 'unattested empty result',

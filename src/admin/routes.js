@@ -54,7 +54,7 @@ function statusForError(error) {
     return { status: 404, code: 'not_found' };
   }
   if (message.startsWith('Instance is not refreshable:')) return { status: 409, code: 'not_refreshable' };
-  if (error?.code === 'unknown_field' || error?.code === 'public_access_unconfirmed' || /invalid|required|exceeds|must be/i.test(message)) {
+  if (error?.code === 'unknown_field' || error?.code === 'public_access_unconfirmed' || error?.code === 'bad_request' || /invalid|required|exceeds|must be/i.test(message)) {
     return { status: 400, code: error.code || 'bad_request' };
   }
   return { status: 500, code: 'error' };

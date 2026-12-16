@@ -283,17 +283,33 @@ export const adminScript = `
   }
 
   async function editGenerator(generator) {
-    var name = window.prompt('显示名称', generator.displayName || '');
+    var provider = providerByType(generator.providerType);
+    var name = window.prompt('显示名称（平台和账号不能修改）', generator.displayName || '');
     if (name === null) return;
-    var interval = window.prompt('轮询间隔（1-1440 分钟）', String(generator.intervalMinutes || 1));
+    var interval = window.prompt('轮询间隔（1-1440 分钟）', String(generator.intervalMinutes || (provider && provider.defaultIntervalMinutes) || 1));
     if (interval === null) return;
-    var minutes = Number(interval);
-    await api('/api/generators/' + generator.id, {
-      method: 'PATCH',
-      body: JSON.stringify({ displayName: name, intervalMinutes: minutes })
-    });
-    toast('已保存。账号和 feed 地址没有改变。');
-    await load();
+    var config = {};
+    var fields = provider && provider.fields ? provider.fields : [];
+    for (var i = 0; i < fields.length; i += 1) {
+      var spec = fields[i];
+      if (spec.key === 'instanceKey' || spec.config !== true || spec.editable === false) continue;
+      var current = generator.config && generator.config[spec.key] != null ? String(generator.config[spec.key]) : '';
+      var next = window.prompt(spec.label || spec.key, current);
+      if (next === null) return;
+      config[spec.key] = next;
+    }
+    var body = { displayName: name, intervalMinutes: Number(interval) };
+    if (Object.keys(config).length) body.config = config;
+    try {
+      await api('/api/generators/' + generator.id, {
+        method: 'PATCH',
+        body: JSON.stringify(body)
+      });
+      toast('已保存。账号和 feed 地址没有改变。');
+      await load();
+    } catch (error) {
+      toast(error.message || '保存失败，原配置没有改动');
+    }
   }
 
   async function toggle(generator) {
