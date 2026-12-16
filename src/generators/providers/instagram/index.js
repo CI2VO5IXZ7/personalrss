@@ -135,6 +135,10 @@ export const instagramProvider = {
     kind: 'social',
     publicConfigOnly: true
   }),
+  allowedConfigKeys: Object.freeze(['publicAccessConfirmed']),
+  adminFields: Object.freeze([
+    { key: 'instanceKey', label: '用户名', required: true, editable: false }
+  ]),
 
   validateConfig(config, context) {
     if (config !== undefined && !isPlainObject(config)) {

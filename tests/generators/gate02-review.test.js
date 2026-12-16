@@ -337,10 +337,11 @@ describe('G02 review regressions', () => {
     }
 
     expect(samples).toEqual([
-      { sources: 1, attempted: 1, backlog: 0, succeeded: 1, reads: 4, writes: 5 },
-      { sources: 5, attempted: 5, backlog: 0, succeeded: 5, reads: 16, writes: 25 },
-      { sources: 10, attempted: 10, backlog: 0, succeeded: 10, reads: 31, writes: 50 }
+      { sources: 1, attempted: 1, backlog: 0, succeeded: 1, reads: 5, writes: 5 },
+      { sources: 5, attempted: 5, backlog: 0, succeeded: 5, reads: 21, writes: 25 },
+      { sources: 10, attempted: 10, backlog: 0, succeeded: 10, reads: 41, writes: 50 }
     ]);
+    // SQL call counts on D1Mock. The extra read per source is the version check after claimLease.
     // These counts are SQL statement calls on D1Mock, not Cloudflare row reads/writes.
     // The free-plan 100,000 writes/day figure is only a ceiling check, not this measurement.
     expect(samples[2].writes).toBeLessThan(PUBLIC_D1_FREE_WRITES_PER_DAY);

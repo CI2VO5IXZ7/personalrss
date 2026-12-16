@@ -48,15 +48,136 @@ export class GeneratorService {
     const context = { db, instanceKey };
     const validatedConfig = await provider.validateConfig(config, context);
     const finalConfig = validatedConfig !== undefined ? validatedConfig : config;
-    const intervalMinutes = resolveInterval(provider.defaultIntervalMinutes, SUGGESTED_SOCIAL_INTERVAL_MINUTES);
+    const requestedInterval = arguments[5]?.intervalMinutes;
+    const intervalMinutes = requestedInterval === undefined
+      ? resolveInterval(provider.defaultIntervalMinutes, SUGGESTED_SOCIAL_INTERVAL_MINUTES)
+      : resolveInterval(requestedInterval, 1);
+    if (intervalMinutes > 1440) {
+      throw new Error('intervalMinutes exceeds 1440');
+    }
+    const storedConfig = sanitizeProviderConfig(provider, finalConfig);
 
-    return await this.repository.createInstance(db, {
-      providerType: type,
-      instanceKey,
-      displayName,
-      config: finalConfig,
-      intervalMinutes
-    });
+    try {
+      return await this.repository.createInstance(db, {
+        providerType: type,
+        instanceKey,
+        displayName,
+        config: storedConfig,
+        intervalMinutes
+      });
+    } catch (err) {
+      if (/UNIQUE constraint failed/i.test(err?.message || '')) {
+        const duplicate = new Error('Generator already exists');
+        duplicate.code = 'duplicate';
+        throw duplicate;
+      }
+      throw err;
+    }
+  }
+
+  describeProviders() {
+    return this.registry.list().map(provider => ({
+      type: provider.type,
+      displayName: provider.displayName,
+      defaultIntervalMinutes: provider.defaultIntervalMinutes || SUGGESTED_SOCIAL_INTERVAL_MINUTES,
+      intervalMin: 1,
+      intervalMax: 1440,
+      fields: provider.adminFields || [{ key: 'instanceKey', label: '账号', required: true, editable: false }],
+      credentialHealth: 'unknown'
+    }));
+  }
+
+  async listForAdmin(db) {
+    const generators = await this.repository.listAdminInstances(db);
+    const summary = { active: 0, paused: 0, attention: 0, total: generators.length };
+    for (const generator of generators) {
+      if (generator.status === 'active') summary.active += 1;
+      else if (generator.status === 'paused') summary.paused += 1;
+      else if (generator.status === 'attention') summary.attention += 1;
+    }
+    return { generators, summary };
+  }
+
+  async updateSettings(db, id, { displayName, intervalMinutes, config } = {}) {
+    const instance = await this.repository.getInstance(db, id);
+    if (!instance) return null;
+    const provider = this.registry.get(instance.providerType);
+    if (!provider) {
+      throw new Error(`Unsupported provider type: ${instance.providerType}`);
+    }
+    const updates = {};
+    if (displayName !== undefined) updates.displayName = displayName;
+    if (intervalMinutes !== undefined) {
+      const minutes = resolveInterval(intervalMinutes, 1);
+      if (minutes > 1440) throw new Error('intervalMinutes exceeds 1440');
+      updates.intervalMinutes = minutes;
+    }
+    if (config !== undefined) {
+      const merged = { ...instance.config, ...sanitizeProviderConfig(provider, config) };
+      const validated = await provider.validateConfig(merged, { db, instanceKey: instance.instanceKey });
+      updates.config = sanitizeProviderConfig(provider, validated !== undefined ? validated : merged);
+    }
+    if (Object.keys(updates).length === 0) return instance;
+    const updated = await this.repository.updateInstance(db, id, updates);
+    return updated ? this.repository.getInstance(db, id) : null;
+  }
+
+  async listStoredItems(db, id, limit = 20) {
+    const instance = await this.repository.getInstance(db, id);
+    if (!instance) return null;
+    const capped = Math.min(Math.max(limit, 1), 20);
+    const items = await this.repository.getItems(db, id, capped);
+    return items.map(item => ({
+      id: item.id,
+      title: item.title || '',
+      link: item.link || '',
+      publishedAt: item.publishedAt || '',
+      publishedAtState: item.publishedAtState || 'unknown',
+      discoveredAt: item.discoveredAt || null
+    }));
+  }
+
+  async validateDraft(type, instanceKey, config, context = {}) {
+    const provider = this.registry.get(type);
+    if (!provider) {
+      throw new Error(`Unsupported generator provider type: ${type}`);
+    }
+    const validated = await provider.validateConfig(sanitizeProviderConfig(provider, config), { instanceKey });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const draft = {
+        providerType: provider.type,
+        instanceKey,
+        displayName: '',
+        config: validated,
+        status: 'active'
+      };
+      const fetched = await provider.fetchItems(draft, { ...context, signal: controller.signal });
+      if (!fetched || typeof fetched !== 'object' || Array.isArray(fetched) || !Array.isArray(fetched.items)) {
+        const malformed = new Error('Provider contract error: fetchItems result must contain an items array');
+        malformed.code = 'bad_request';
+        throw malformed;
+      }
+      const emptyKind = classifyEmpty(fetched);
+      if (emptyKind === 'anomalous' || emptyKind === 'unattested') {
+        throw new RefreshOutcomeError(
+          emptyKind === 'anomalous' ? 'anomalous empty result' : 'unattested empty result',
+          { category: emptyKind === 'anomalous' ? FETCH_ERROR.ANOMALOUS_EMPTY : FETCH_ERROR.UNATTESTED_EMPTY }
+        );
+      }
+      const rawItems = Array.isArray(fetched?.items) ? fetched.items.slice(0, 3) : [];
+      return {
+        ok: true,
+        persisted: false,
+        emptyClass: emptyKind === 'legitimate' ? 'legitimate' : 'items',
+        preview: rawItems.map(item => ({
+          title: String(item?.title || item?.shortcode || item?.id || '').slice(0, 140)
+        }))
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async list(db, filters = {}) {
@@ -89,7 +210,7 @@ export class GeneratorService {
       throw new Error('retentionLimit must be a positive integer');
     }
 
-    const instance = await this.repository.getInstance(db, id);
+    let instance = await this.repository.getInstance(db, id);
     if (!instance) {
       throw new Error(`Instance not found: ${id}`);
     }
@@ -97,16 +218,14 @@ export class GeneratorService {
       throw new Error(`Instance is not refreshable: ${instance.status}`);
     }
 
-    const provider = this.registry.get(instance.providerType);
-    if (!provider) {
-      throw new Error(`Unsupported provider type: ${instance.providerType}`);
-    }
-
-    const intervalMinutes = resolveInterval(instance.intervalMinutes, SUGGESTED_SOCIAL_INTERVAL_MINUTES);
     const context = options.context || { db };
     const random = typeof options.random === 'function'
       ? options.random
       : (typeof context.random === 'function' ? context.random : Math.random);
+
+    if (typeof options.beforeClaim === 'function') {
+      await options.beforeClaim(instance);
+    }
 
     const lease = options.lease || await this.repository.claimLease(db, id, {
       owner: options.leaseOwner || `manual:${id}:${this.clock.now().toISOString()}`,
@@ -117,6 +236,16 @@ export class GeneratorService {
     if (!lease) {
       throw new LeaseBusyError(id);
     }
+
+    instance = await this.repository.getInstance(db, id);
+    if (!instance || instance.status !== 'active' || instance.leaseOwner !== lease.owner || instance.instanceVersion !== lease.instanceVersion) {
+      throw new LeaseLostError();
+    }
+    const provider = this.registry.get(instance.providerType);
+    if (!provider) {
+      throw new Error(`Unsupported provider type: ${instance.providerType}`);
+    }
+    const intervalMinutes = resolveInterval(instance.intervalMinutes, SUGGESTED_SOCIAL_INTERVAL_MINUTES);
 
     const startedAt = this.clock.now();
     const startTime = startedAt.getTime();
@@ -320,6 +449,24 @@ function throwIfBudgetAborted(signal) {
   if (signal?.aborted) {
     throw new BudgetExceededError('Refresh aborted because the time budget elapsed');
   }
+}
+
+function sanitizeProviderConfig(provider, config) {
+  const source = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+  if (!provider.allowedConfigKeys) return source;
+  const allowed = new Set(provider.allowedConfigKeys);
+  const stored = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (key === 'configVersion') continue;
+    if (!allowed.has(key)) {
+      const err = new Error(`Unknown config field: ${key}`);
+      err.code = 'unknown_field';
+      throw err;
+    }
+    stored[key] = value;
+  }
+  if (source.publicAccessConfirmed === true) stored.publicAccessConfirmed = true;
+  return stored;
 }
 
 function resolveInterval(value, fallback) {
