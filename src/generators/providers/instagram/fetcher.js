@@ -23,8 +23,51 @@ export const RETRYABLE_HTTP_STATUS = new Set([500, 502, 503, 504]);
 const SHORT_RETRY_AFTER_SECONDS = 2;
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
-function defaultSleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function abortError() {
+  const error = new Error('The operation was aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw abortError();
+}
+
+function defaultSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    throwIfAborted(signal);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function pause(sleep, ms, signal) {
+  throwIfAborted(signal);
+  if (!(ms > 0)) return;
+  if (sleep === defaultSleep) {
+    await defaultSleep(ms, signal);
+    return;
+  }
+  let onAbort;
+  try {
+    await Promise.race([
+      Promise.resolve(sleep(ms)),
+      new Promise((_, reject) => {
+        onAbort = () => reject(abortError());
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+      })
+    ]);
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 function defaultGetRandom() {
@@ -62,7 +105,7 @@ function resolveDeps(deps = {}) {
     throw new Error('maxAttempts must be a positive integer');
   }
 
-  return { fetch, sleep, getRandom, maxAttempts };
+  return { fetch, sleep, getRandom, maxAttempts, signal: deps?.signal };
 }
 
 function readRetryAfterSeconds(response) {
@@ -77,12 +120,14 @@ function readRetryAfterSeconds(response) {
 }
 
 async function fetchInstagramJson(url, options, deps = {}) {
-  const { fetch, sleep, getRandom, maxAttempts } = resolveDeps(deps);
+  const { fetch, sleep, getRandom, maxAttempts, signal } = resolveDeps(deps);
+  const requestOptions = signal ? { ...options, signal } : options;
 
   let lastError;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const resp = await fetch(url, options);
+    throwIfAborted(signal);
+    const resp = await fetch(url, requestOptions);
 
     if (resp.ok) {
       return resp.json();
@@ -108,7 +153,7 @@ async function fetchInstagramJson(url, options, deps = {}) {
       const delayMs = retryAfterSeconds != null
         ? Math.round(retryAfterSeconds * 1000)
         : retryDelayMs(attempt, getRandom);
-      await sleep(delayMs);
+      await pause(sleep, delayMs, signal);
       continue;
     }
 
@@ -118,7 +163,7 @@ async function fetchInstagramJson(url, options, deps = {}) {
       throw lastError;
     }
 
-    await sleep(retryDelayMs(attempt, getRandom));
+    await pause(sleep, retryDelayMs(attempt, getRandom), signal);
   }
 
   throw lastError;

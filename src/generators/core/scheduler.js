@@ -1,11 +1,13 @@
 import { redactText } from '../../security/url.js';
-import { LeaseLostError } from './errors.js';
+import { BudgetExceededError, LeaseLostError, RefreshOutcomeError, isBudgetError } from './errors.js';
 
 // Suggested poll interval for a healthy social source. This is not a measured
 // P95 and is not a claim that every source is fetched once a minute.
 export const SUGGESTED_SOCIAL_INTERVAL_MINUTES = 1;
 export const DEFAULT_LEASE_MS = 90_000;
 export const DEFAULT_BATCH_LIMIT = 100;
+export const DEFAULT_ROUND_BUDGET_MS = 20_000;
+export const DEFAULT_SOURCE_BUDGET_MS = 8_000;
 
 function assertPositiveInt(value, name) {
   if (!Number.isInteger(value) || value <= 0) {
@@ -106,20 +108,27 @@ async function runWithConcurrency(concurrency, tasks) {
   return Promise.all(results);
 }
 
-function emptySummary(concurrency, perPlatformConcurrency) {
+function emptySummary(concurrency, perPlatformConcurrency, budget) {
   return {
     attempted: 0,
     succeeded: 0,
     failed: 0,
     rejected: 0,
+    aborted: 0,
+    deferred: 0,
     errorsRedacted: [],
     concurrency: { global: concurrency, perPlatform: perPlatformConcurrency },
+    budget,
     skips: [],
     skipCounts: {},
     backlog: 0,
     inFlight: 0,
     claimed: 0
   };
+}
+
+function abortError() {
+  return new BudgetExceededError('Refresh aborted because the source deadline elapsed');
 }
 
 export async function runDueGenerators(db, service, options = {}) {
@@ -142,10 +151,18 @@ export async function runDueGenerators(db, service, options = {}) {
   const leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
   assertPositiveInt(leaseMs, 'leaseMs');
 
+  const roundBudgetMs = options.roundBudgetMs ?? DEFAULT_ROUND_BUDGET_MS;
+  assertPositiveInt(roundBudgetMs, 'roundBudgetMs');
+  const sourceBudgetMs = options.sourceBudgetMs ?? DEFAULT_SOURCE_BUDGET_MS;
+  assertPositiveInt(sourceBudgetMs, 'sourceBudgetMs');
+
   const context = options.context || { db };
   const now = options.now ? new Date(options.now) : service.clock.now();
   const nowIso = now.toISOString();
+  const scheduledAtMs = now.getTime();
   const workerId = options.workerId || `worker-${nowIso}`;
+  const roundStartedMs = Date.now();
+  const budget = { roundBudgetMs, sourceBudgetMs, roundStartedMs };
 
   const dueInstances = await service.repository.getDueInstances(db, nowIso);
   if (!Array.isArray(dueInstances)) {
@@ -160,7 +177,7 @@ export async function runDueGenerators(db, service, options = {}) {
     isRegistered: (type) => service.registry.has(type)
   });
 
-  const summary = emptySummary(concurrency, perPlatformConcurrency);
+  const summary = emptySummary(concurrency, perPlatformConcurrency, budget);
   summary.skips = plan.skips.slice();
   summary.skipCounts = { ...plan.skipCounts };
   summary.backlog = plan.backlog;
@@ -171,6 +188,15 @@ export async function runDueGenerators(db, service, options = {}) {
   }
 
   const tasks = plan.selected.map(instance => async () => {
+    const remainingMs = roundBudgetMs - (Date.now() - roundStartedMs);
+    if (remainingMs <= 0) {
+      summary.deferred += 1;
+      summary.backlog += 1;
+      summary.skips.push(skipRecord(instance, 'over_round_budget'));
+      summary.skipCounts.over_round_budget = (summary.skipCounts.over_round_budget || 0) + 1;
+      return;
+    }
+
     const owner = `${workerId}:${instance.id}`;
     const leaseUntil = new Date(service.clock.now().getTime() + leaseMs).toISOString();
     const claimNow = service.clock.now().toISOString();
@@ -186,19 +212,51 @@ export async function runDueGenerators(db, service, options = {}) {
     }
     summary.claimed += 1;
     summary.attempted += 1;
+
+    const controller = new AbortController();
+    const allowanceMs = Math.min(sourceBudgetMs, remainingMs);
+    const timer = setTimeout(() => controller.abort(), allowanceMs);
     try {
-      await service.refresh(db, instance.id, {
-        lease,
-        retentionLimit,
-        random: options.random,
-        context: { ...context }
+      await new Promise((resolve, reject) => {
+        const onAbort = () => reject(abortError());
+        if (controller.signal.aborted) {
+          onAbort();
+          return;
+        }
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+        service.refresh(db, instance.id, {
+          lease,
+          retentionLimit,
+          random: options.random,
+          scheduledAtMs,
+          context: { ...context, signal: controller.signal }
+        }).then(resolve, reject).finally(() => {
+          controller.signal.removeEventListener('abort', onAbort);
+        });
       });
       summary.succeeded += 1;
     } catch (err) {
+      if (isBudgetError(err)) {
+        await service.repository.releaseLease(db, instance.id, lease);
+        summary.aborted += 1;
+        summary.skips.push(skipRecord(instance, 'source_budget_exceeded'));
+        summary.skipCounts.source_budget_exceeded = (summary.skipCounts.source_budget_exceeded || 0) + 1;
+        return;
+      }
       if (err instanceof LeaseLostError || err?.code === 'lease_lost') {
         summary.rejected += 1;
         summary.skips.push(skipRecord(instance, 'commit_rejected'));
         summary.skipCounts.commit_rejected = (summary.skipCounts.commit_rejected || 0) + 1;
+        return;
+      }
+      if (err instanceof RefreshOutcomeError) {
+        summary.failed += 1;
+        summary.errorsRedacted.push({
+          id: instance.id,
+          providerType: instance.providerType,
+          instanceKey: instance.instanceKey,
+          error: redactText(err.message || String(err))
+        });
         return;
       }
       summary.failed += 1;
@@ -208,6 +266,8 @@ export async function runDueGenerators(db, service, options = {}) {
         instanceKey: instance.instanceKey,
         error: redactText(err.message || String(err))
       });
+    } finally {
+      clearTimeout(timer);
     }
   });
 

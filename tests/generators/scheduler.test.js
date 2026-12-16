@@ -53,7 +53,7 @@ describe('Generator Scheduler', () => {
       type: 'fake',
       displayName: 'Fake Provider',
       validateConfig: vi.fn(),
-      fetchItems: vi.fn(async () => ({ items: [] })),
+      fetchItems: vi.fn(async () => ({ items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } })),
       normalizeItem: vi.fn(async (item) => item),
       buildFeedMeta: vi.fn(async () => ({ title: 'Fake' }))
     };
@@ -109,7 +109,7 @@ describe('Generator Scheduler', () => {
       // Introduce a tiny delay to allow concurrency overlap
       await new Promise(resolve => setTimeout(resolve, 20));
       activeCount--;
-      return { items: [] };
+      return { items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } };
     });
 
     // Run scheduler with concurrency 2
@@ -129,7 +129,7 @@ describe('Generator Scheduler', () => {
       if (instance.id === inst2.id) {
         throw new Error('Fake fetch failure: token=abcSecret');
       }
-      return { items: [] };
+      return { items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } };
     });
 
     const result = await runDueGenerators(db, service);
@@ -175,7 +175,7 @@ describe('Generator Scheduler', () => {
     const contextsSeen = [];
     fakeProvider.fetchItems.mockImplementation(async (instance, context) => {
       contextsSeen.push(context);
-      return { items: [] };
+      return { items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } };
     });
 
     const baseContext = { db, customVal: 'hello' };

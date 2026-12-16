@@ -2,9 +2,12 @@ import { normalizeGeneratorItem } from './contract.js';
 import { redactText } from '../../security/url.js';
 import {
   FETCH_ERROR,
+  BudgetExceededError,
   LeaseBusyError,
   LeaseLostError,
-  ProviderFetchError
+  ProviderFetchError,
+  RefreshOutcomeError,
+  isBudgetError
 } from './errors.js';
 import { DEFAULT_LEASE_MS, SUGGESTED_SOCIAL_INTERVAL_MINUTES } from './scheduler.js';
 
@@ -115,12 +118,16 @@ export class GeneratorService {
       throw new LeaseBusyError(id);
     }
 
-    const startTime = this.clock.now().getTime();
+    const startedAt = this.clock.now();
+    const startTime = startedAt.getTime();
     const attemptTime = new Date(startTime);
+    const scheduledAtMs = Number.isFinite(options.scheduledAtMs) ? options.scheduledAtMs : startTime;
     let phase = 'fetch';
 
     try {
+      throwIfBudgetAborted(context.signal);
       const fetchResult = await provider.fetchItems(instance, context);
+      throwIfBudgetAborted(context.signal);
       if (!fetchResult || typeof fetchResult !== 'object' || Array.isArray(fetchResult)) {
         throw new Error('Provider contract error: fetchItems must return a plain object');
       }
@@ -129,20 +136,28 @@ export class GeneratorService {
       }
 
       phase = 'commit';
-      if (isAnomalousEmpty(fetchResult)) {
+      const emptyKind = classifyEmpty(fetchResult);
+      if (emptyKind === 'anomalous' || emptyKind === 'unattested') {
+        const category = emptyKind === 'anomalous'
+          ? FETCH_ERROR.ANOMALOUS_EMPTY
+          : FETCH_ERROR.UNATTESTED_EMPTY;
         await this.recordOutcome(db, id, lease, {
           attemptTime,
           startTime,
           random,
           intervalMinutes,
-          category: FETCH_ERROR.ANOMALOUS_EMPTY,
-          error: new Error('anomalous empty result')
+          category,
+          error: new Error(emptyKind === 'anomalous' ? 'anomalous empty result' : 'unattested empty result')
         });
-        return { itemCount: 0, newCount: 0, meta: fetchResult.meta };
+        throw new RefreshOutcomeError(
+          emptyKind === 'anomalous' ? 'anomalous empty result' : 'unattested empty result',
+          { category }
+        );
       }
 
       const normalizedItems = [];
       for (const rawItem of fetchResult.items) {
+        throwIfBudgetAborted(context.signal);
         let normalized = provider.normalizeItem(rawItem, instance, context);
         if (normalized instanceof Promise || (normalized && typeof normalized.then === 'function')) {
           normalized = await normalized;
@@ -153,17 +168,25 @@ export class GeneratorService {
         normalizedItems.push(guarded);
       }
 
-      const now = this.clock.now();
-      const duration = now.getTime() - startTime;
+      const completedAt = this.clock.now();
+      const duration = completedAt.getTime() - startTime;
+      const nextRefreshAt = nextHealthyRefreshAt({
+        previousDueAt: instance.nextRefreshAt,
+        scheduledAtMs,
+        startedAtMs: startTime,
+        completedAtMs: completedAt.getTime(),
+        intervalMs: intervalMinutes * 60 * 1000
+      });
       const committed = await this.repository.commitRefresh(db, id, {
         lease,
-        nowIso: now.toISOString(),
-        nextRefreshAt: new Date(now.getTime() + intervalMinutes * 60 * 1000),
+        nowIso: completedAt.toISOString(),
+        now: () => this.clock.now(),
+        nextRefreshAt,
         retentionLimit,
         items: normalizedItems,
         statusUpdates: {
           lastAttemptAt: attemptTime,
-          lastSuccessAt: now,
+          lastSuccessAt: completedAt,
           lastResult: normalizedItems.length === 0 ? 'empty' : 'success',
           lastError: '',
           consecutiveFailures: 0,
@@ -181,7 +204,11 @@ export class GeneratorService {
       if (fetchResult.meta !== undefined) result.meta = fetchResult.meta;
       return result;
     } catch (err) {
-      if (phase === 'commit' || err instanceof LeaseLostError || err instanceof LeaseBusyError) {
+      if (isBudgetError(err)) {
+        await this.repository.releaseLease(db, id, lease);
+        throw err instanceof BudgetExceededError ? err : new BudgetExceededError(err.message);
+      }
+      if (phase === 'commit' || err instanceof LeaseLostError || err instanceof LeaseBusyError || err instanceof RefreshOutcomeError) {
         throw err;
       }
       const classified = classifyError(err);
@@ -222,13 +249,16 @@ export class GeneratorService {
       if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0) {
         nextRefreshAt = new Date(now.getTime() + Math.round(retryAfterSeconds * 1000));
       }
-    } else if (category === FETCH_ERROR.ANOMALOUS_EMPTY) {
+    } else     if (category === FETCH_ERROR.ANOMALOUS_EMPTY) {
       lastResult = 'invalid_empty';
+    } else if (category === FETCH_ERROR.UNATTESTED_EMPTY) {
+      lastResult = 'unattested_empty';
     }
 
     const committed = await this.repository.commitRefresh(db, id, {
       lease,
       nowIso: now.toISOString(),
+      now: () => this.clock.now(),
       nextRefreshAt,
       instanceStatus,
       items: null,
@@ -262,6 +292,38 @@ export class GeneratorService {
   }
 }
 
+export function nextHealthyRefreshAt({
+  previousDueAt,
+  scheduledAtMs,
+  startedAtMs,
+  completedAtMs,
+  intervalMs
+}) {
+  let anchorMs = startedAtMs;
+  const dueMs = typeof previousDueAt === 'string' && previousDueAt !== ''
+    ? Date.parse(previousDueAt)
+    : NaN;
+  if (!Number.isNaN(dueMs) && dueMs <= startedAtMs) {
+    anchorMs = dueMs;
+  } else if (Number.isFinite(scheduledAtMs)) {
+    anchorMs = scheduledAtMs;
+  }
+  const gridMs = Math.floor(anchorMs / intervalMs) * intervalMs;
+  let next = gridMs + intervalMs;
+  if (next <= completedAtMs) {
+    const steps = Math.floor((completedAtMs - gridMs) / intervalMs) + 1;
+    next = gridMs + steps * intervalMs;
+    if (next <= completedAtMs) next += intervalMs;
+  }
+  return new Date(next);
+}
+
+function throwIfBudgetAborted(signal) {
+  if (signal?.aborted) {
+    throw new BudgetExceededError('Refresh aborted because the time budget elapsed');
+  }
+}
+
 function resolveInterval(value, fallback) {
   if (value === undefined || value === null) return fallback;
   if (!Number.isInteger(value) || value <= 0) {
@@ -278,10 +340,17 @@ function backoffMs(intervalMinutes, consecutiveFailures, random) {
   return Math.max(intervalMinutes * 60 * 1000, baseMs + jitterMs);
 }
 
-function isAnomalousEmpty(fetchResult) {
-  const reason = fetchResult?.meta?.emptyReason;
-  const emptyClass = fetchResult?.meta?.emptyClass;
-  return reason === 'anomalous' || emptyClass === 'anomalous' || emptyClass === 'anomalous_empty';
+function classifyEmpty(fetchResult) {
+  if (!Array.isArray(fetchResult?.items) || fetchResult.items.length > 0) return 'items';
+  const reason = fetchResult.meta?.emptyReason;
+  const emptyClass = fetchResult.meta?.emptyClass;
+  if (reason === 'anomalous' || emptyClass === 'anomalous' || emptyClass === 'anomalous_empty') {
+    return 'anomalous';
+  }
+  if (emptyClass === 'legitimate' || reason === 'legitimate' || reason === 'no_posts') {
+    return 'legitimate';
+  }
+  return 'unattested';
 }
 
 function classifyError(err) {

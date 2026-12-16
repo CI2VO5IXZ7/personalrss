@@ -270,11 +270,13 @@ describe('Generator Service', () => {
         .rejects.toThrow('Provider contract error');
     });
 
-    it('updates lastResult to empty when 0 items returned, but success when non-empty, and updates lastSuccessAt in both cases', async () => {
+    it('updates lastSuccessAt only for an explicitly legitimate empty result', async () => {
       const inst = await service.create(db, 'fake', 'key1', {}, 'Name 1');
 
-      // 0 items case
-      fakeProvider.fetchItems.mockResolvedValueOnce({ items: [] });
+      fakeProvider.fetchItems.mockResolvedValueOnce({
+        items: [],
+        meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' }
+      });
       await service.refresh(db, inst.id);
       let status = await repo.getStatus(db, inst.id);
       expect(status.lastResult).toBe('empty');

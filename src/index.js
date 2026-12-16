@@ -68,11 +68,14 @@ export default {
         succeeded: result.succeeded,
         failed: result.failed,
         rejected: result.rejected,
+        aborted: result.aborted,
+        deferred: result.deferred,
         backlog: result.backlog,
         inFlight: result.inFlight,
         claimed: result.claimed,
         skipCounts: result.skipCounts,
-        concurrency: result.concurrency
+        concurrency: result.concurrency,
+        budget: result.budget
       });
       return result;
     });

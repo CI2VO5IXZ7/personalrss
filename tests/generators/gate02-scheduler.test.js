@@ -150,7 +150,7 @@ describe('GATE-02 scheduler leases and native ids', () => {
     alpha.fetchItems.mockImplementation(() => {
       calls += 1;
       return new Promise((resolve) => {
-        release = () => resolve({ items: [] });
+        release = () => resolve({ items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } });
       });
     });
 
@@ -170,7 +170,7 @@ describe('GATE-02 scheduler leases and native ids', () => {
     const instance = await service.create(db, 'fixture_alpha', 'manual', {}, 'Manual');
     let release;
     alpha.fetchItems.mockImplementation(() => new Promise((resolve) => {
-      release = () => resolve({ items: [] });
+      release = () => resolve({ items: [], meta: { emptyClass: 'legitimate', emptyReason: 'no_posts' } });
     }));
 
     const manual = service.refresh(db, instance.id);
@@ -318,7 +318,7 @@ describe('GATE-02 scheduler leases and native ids', () => {
 
     alpha.fetchItems.mockResolvedValueOnce({ items: [], meta: { emptyReason: 'anomalous' } });
     clock.currentTime = new Date('2026-07-14T04:10:00Z');
-    await service.refresh(db, instance.id, { random: () => 0.5 });
+    await expect(service.refresh(db, instance.id, { random: () => 0.5 })).rejects.toThrow(/anomalous empty/);
     expect((await repo.getStatus(db, instance.id)).lastResult).toBe('invalid_empty');
     expect((await repo.getStatus(db, instance.id)).lastSuccessAt).toBe(successAt);
     expect(await repo.getItems(db, instance.id)).toHaveLength(1);

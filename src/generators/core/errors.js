@@ -2,7 +2,8 @@ export const FETCH_ERROR = {
   RATE_LIMITED: 'rate_limited',
   RESTRICTED: 'restricted',
   TRANSIENT: 'transient',
-  ANOMALOUS_EMPTY: 'anomalous_empty'
+  ANOMALOUS_EMPTY: 'anomalous_empty',
+  UNATTESTED_EMPTY: 'unattested_empty'
 };
 
 export class ProviderFetchError extends Error {
@@ -29,4 +30,27 @@ export class LeaseBusyError extends Error {
     this.name = 'LeaseBusyError';
     this.code = 'lease_held';
   }
+}
+
+export class RefreshOutcomeError extends Error {
+  constructor(message, { category }) {
+    super(message);
+    this.name = 'RefreshOutcomeError';
+    this.category = category;
+    this.code = category;
+  }
+}
+
+export class BudgetExceededError extends Error {
+  constructor(message = 'Refresh exceeded the time budget') {
+    super(message);
+    this.name = 'BudgetExceededError';
+    this.code = 'budget_exceeded';
+  }
+}
+
+export function isBudgetError(err) {
+  return err instanceof BudgetExceededError
+    || err?.code === 'budget_exceeded'
+    || err?.name === 'AbortError';
 }
