@@ -161,8 +161,8 @@ export async function runDueGenerators(db, service, options = {}) {
   const nowIso = now.toISOString();
   const scheduledAtMs = now.getTime();
   const workerId = options.workerId || `worker-${nowIso}`;
-  const roundStartedMs = Date.now();
-  const budget = { roundBudgetMs, sourceBudgetMs, roundStartedMs };
+  const roundDeadlineMs = Date.now() + roundBudgetMs;
+  const budget = { roundBudgetMs, sourceBudgetMs, roundDeadlineMs };
 
   const dueInstances = await service.repository.getDueInstances(db, nowIso);
   if (!Array.isArray(dueInstances)) {
@@ -188,8 +188,7 @@ export async function runDueGenerators(db, service, options = {}) {
   }
 
   const tasks = plan.selected.map(instance => async () => {
-    const remainingMs = roundBudgetMs - (Date.now() - roundStartedMs);
-    if (remainingMs <= 0) {
+    if (Date.now() >= roundDeadlineMs) {
       summary.deferred += 1;
       summary.backlog += 1;
       summary.skips.push(skipRecord(instance, 'over_round_budget'));
@@ -198,7 +197,8 @@ export async function runDueGenerators(db, service, options = {}) {
     }
 
     const owner = `${workerId}:${instance.id}`;
-    const leaseUntil = new Date(service.clock.now().getTime() + leaseMs).toISOString();
+    // Lease expiry follows the database clock. Scheduling stays on the service clock.
+    const leaseUntil = new Date(Date.now() + leaseMs).toISOString();
     const claimNow = service.clock.now().toISOString();
     const lease = await service.repository.claimLease(db, instance.id, {
       owner,
@@ -208,6 +208,16 @@ export async function runDueGenerators(db, service, options = {}) {
     if (!lease) {
       summary.skips.push(skipRecord(instance, 'claim_lost'));
       summary.skipCounts.claim_lost = (summary.skipCounts.claim_lost || 0) + 1;
+      return;
+    }
+
+    const remainingMs = roundDeadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      await service.repository.releaseLease(db, instance.id, lease);
+      summary.deferred += 1;
+      summary.backlog += 1;
+      summary.skips.push(skipRecord(instance, 'over_round_budget'));
+      summary.skipCounts.over_round_budget = (summary.skipCounts.over_round_budget || 0) + 1;
       return;
     }
     summary.claimed += 1;

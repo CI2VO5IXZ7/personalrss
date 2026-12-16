@@ -111,7 +111,7 @@ export class GeneratorService {
     const lease = options.lease || await this.repository.claimLease(db, id, {
       owner: options.leaseOwner || `manual:${id}:${this.clock.now().toISOString()}`,
       nowIso: this.clock.now().toISOString(),
-      leaseUntil: new Date(this.clock.now().getTime() + (options.leaseMs ?? DEFAULT_LEASE_MS)).toISOString(),
+      leaseUntil: new Date(Date.now() + (options.leaseMs ?? DEFAULT_LEASE_MS)).toISOString(),
       requireDue: false
     });
     if (!lease) {
@@ -180,7 +180,6 @@ export class GeneratorService {
       const committed = await this.repository.commitRefresh(db, id, {
         lease,
         nowIso: completedAt.toISOString(),
-        now: () => this.clock.now(),
         nextRefreshAt,
         retentionLimit,
         items: normalizedItems,
@@ -258,7 +257,6 @@ export class GeneratorService {
     const committed = await this.repository.commitRefresh(db, id, {
       lease,
       nowIso: now.toISOString(),
-      now: () => this.clock.now(),
       nextRefreshAt,
       instanceStatus,
       items: null,

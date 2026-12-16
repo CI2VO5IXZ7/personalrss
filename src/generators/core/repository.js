@@ -12,7 +12,6 @@ const LAST_RESULTS = new Set([
   'unattested_empty'
 ]);
 
-const LEASE_CLOCK = '\u0000LEASE_CLOCK';
 const SECRET_CONFIG_KEYS = new Set([
   'cookie',
   'cookies',
@@ -512,6 +511,8 @@ function itemWriteValues(item, nowIso) {
   };
 }
 
+const LEASE_DB_NOW = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
+
 function leaseExistsClause() {
   return `EXISTS (
     SELECT 1 FROM generator_instances
@@ -519,31 +520,12 @@ function leaseExistsClause() {
       AND lease_owner = ?
       AND instance_version = ?
       AND status = 'active'
-      AND lease_until > ?
+      AND lease_until > ${LEASE_DB_NOW}
   )`;
 }
 
-function leaseExistsParams(generatorId, lease, leaseNow) {
-  return [generatorId, lease.owner, lease.instanceVersion, leaseNow];
-}
-
-function executionClockDb(db, readClock) {
-  return {
-    prepare(sql) {
-      const template = db.prepare(sql);
-      return {
-        bind(...params) {
-          const bound = template.bind(...params);
-          bound.run = async () => {
-            const nowIso = readClock();
-            const resolved = params.map((value) => value === LEASE_CLOCK ? nowIso : value);
-            return template.bind(...resolved).run();
-          };
-          return bound;
-        }
-      };
-    }
-  };
+function leaseExistsParams(generatorId, lease) {
+  return [generatorId, lease.owner, lease.instanceVersion];
 }
 
 async function loadItemIdentity(db, generatorId) {
@@ -616,7 +598,7 @@ function prepareItemInsert(db, generatorId, item, { lease = null, nowIso = null,
     )`;
   if (lease) {
     insertSql += ` AND ${leaseExistsClause()}`;
-    insertParams.push(...leaseExistsParams(generatorId, lease, leaseNow ?? nowIso));
+    insertParams.push(...leaseExistsParams(generatorId, lease));
   }
   return db.prepare(insertSql).bind(...insertParams);
 }
@@ -682,7 +664,7 @@ function buildItemStatements(db, generatorId, items, identityRows, { lease = nul
         WHERE id = ? AND generator_id = ?`;
       if (lease) {
         sql += ` AND ${leaseExistsClause()}`;
-        params.push(...leaseExistsParams(generatorId, lease, leaseNow ?? nowIso));
+        params.push(...leaseExistsParams(generatorId, lease));
       }
       statements.push(db.prepare(sql).bind(...params));
       continue;
@@ -736,7 +718,7 @@ export async function saveItems(db, generatorId, items, retentionLimit = 100, op
     const retentionParams = [generatorId, generatorId, retentionLimit];
     if (options.lease) {
       retentionSql += ` AND ${leaseExistsClause()}`;
-      retentionParams.push(...leaseExistsParams(generatorId, options.lease, options.nowIso));
+      retentionParams.push(...leaseExistsParams(generatorId, options.lease));
     }
     statements.push(db.prepare(retentionSql).bind(...retentionParams));
   }
@@ -838,7 +820,6 @@ export async function releaseLease(db, id, lease) {
 export async function commitRefresh(db, generatorId, {
   lease,
   nowIso,
-  now = null,
   nextRefreshAt,
   statusUpdates,
   instanceStatus = null,
@@ -858,15 +839,6 @@ export async function commitRefresh(db, generatorId, {
     throw new Error('Database batch operation is not supported');
   }
 
-  let executedAt = null;
-  const readClock = () => {
-    if (executedAt === null) {
-      const value = typeof now === 'function' ? now() : new Date(nowIso);
-      executedAt = value instanceof Date ? value.toISOString() : String(value);
-    }
-    return executedAt;
-  };
-  const clockDb = executionClockDb(db, readClock);
   const statements = [];
   let insertIndexes = [];
   const recordedStatus = { ...(statusUpdates || {}) };
@@ -874,11 +846,7 @@ export async function commitRefresh(db, generatorId, {
     if (items.length > 0) {
       for (const item of items) assertItem(item);
       const identityRows = await loadItemIdentity(db, generatorId);
-      const built = buildItemStatements(clockDb, generatorId, items, identityRows, {
-        lease,
-        nowIso,
-        leaseNow: LEASE_CLOCK
-      });
+      const built = buildItemStatements(db, generatorId, items, identityRows, { lease, nowIso });
       insertIndexes = built.insertIndexes;
       statements.push(...built.statements);
       const retentionSql = `DELETE FROM generator_items
@@ -889,21 +857,20 @@ export async function commitRefresh(db, generatorId, {
            ORDER BY published_at DESC, fetched_at DESC, id DESC
            LIMIT ?
          ) AND ${leaseExistsClause()}`;
-      statements.push(clockDb.prepare(retentionSql).bind(
+      statements.push(db.prepare(retentionSql).bind(
         generatorId,
         generatorId,
         retentionLimit,
-        ...leaseExistsParams(generatorId, lease, LEASE_CLOCK)
+        ...leaseExistsParams(generatorId, lease)
       ));
     }
     recordedStatus.lastNewCount = insertIndexes.length;
   }
 
   const stateIndex = statements.length;
-  const stateStatements = buildLeasedStateStatements(clockDb, generatorId, {
+  const stateStatements = buildLeasedStateStatements(db, generatorId, {
     lease,
     nowIso,
-    leaseNow: LEASE_CLOCK,
     nextRefreshAt,
     statusUpdates: recordedStatus,
     instanceStatus
@@ -921,7 +888,7 @@ export async function commitRefresh(db, generatorId, {
   };
 }
 
-function buildLeasedStateStatements(db, id, { lease, nowIso, leaseNow = null, nextRefreshAt, statusUpdates, instanceStatus }) {
+function buildLeasedStateStatements(db, id, { lease, nowIso, nextRefreshAt, statusUpdates, instanceStatus }) {
   if (instanceStatus !== null && instanceStatus !== undefined) {
     assertStatus(instanceStatus);
   }
@@ -960,7 +927,7 @@ function buildLeasedStateStatements(db, id, { lease, nowIso, leaseNow = null, ne
     statusParams.push(boundVal);
   }
   statusFields.push("updated_at = datetime('now')");
-  statusParams.push(id, ...leaseExistsParams(id, lease, leaseNow ?? nowIso));
+  statusParams.push(id, ...leaseExistsParams(id, lease));
   const statusSql = `UPDATE generator_status SET ${statusFields.join(', ')} WHERE generator_id = ? AND ${leaseExistsClause()}`;
 
   let nextRefreshAtStr = null;
@@ -980,8 +947,8 @@ function buildLeasedStateStatements(db, id, { lease, nowIso, leaseNow = null, ne
     instanceSql += `, status = ?`;
     instanceParams.push(instanceStatus);
   }
-  instanceSql += ` WHERE id = ? AND lease_owner = ? AND instance_version = ? AND status = 'active' AND lease_until > ?`;
-  instanceParams.push(id, lease.owner, lease.instanceVersion, leaseNow ?? nowIso);
+  instanceSql += ` WHERE id = ? AND lease_owner = ? AND instance_version = ? AND status = 'active' AND lease_until > ${LEASE_DB_NOW}`;
+  instanceParams.push(id, lease.owner, lease.instanceVersion);
 
   return [
     db.prepare(statusSql).bind(...statusParams),

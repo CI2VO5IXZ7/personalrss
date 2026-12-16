@@ -192,6 +192,9 @@ describe('GATE-02 scheduler leases and native ids', () => {
 
     const stale = service.refresh(db, (await repo.getInstanceByKey(db, 'fixture_alpha', 'late')).id);
     await vi.waitFor(() => expect(alpha.fetchItems).toHaveBeenCalledTimes(1));
+    await db.prepare(
+      `UPDATE generator_instances SET lease_until = ? WHERE instance_key = 'late'`
+    ).bind('2020-01-01T00:00:00.000Z').run();
     clock.currentTime = new Date('2026-07-14T04:03:00Z');
     alpha.fetchItems.mockImplementation(async () => ({
       items: [{ id: 'fresh-post', content: 'fresh', time: '2026-07-14T04:02:00Z' }]

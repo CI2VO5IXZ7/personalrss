@@ -341,9 +341,37 @@ describe('G02 review regressions', () => {
       { sources: 5, attempted: 5, backlog: 0, succeeded: 5, reads: 16, writes: 25 },
       { sources: 10, attempted: 10, backlog: 0, succeeded: 10, reads: 31, writes: 50 }
     ]);
-    // Fixture measurement: one shared due-list read, then 3 reads and 5 writes per source.
-    // The free-plan 100,000 writes/day quota is only a ceiling check, not this measurement.
+    // These counts are SQL statement calls on D1Mock, not Cloudflare row reads/writes.
+    // The free-plan 100,000 writes/day figure is only a ceiling check, not this measurement.
     expect(samples[2].writes).toBeLessThan(PUBLIC_D1_FREE_WRITES_PER_DAY);
+  });
+
+  it('G02-R03 does not start upstream when claiming the lease outlasts the round deadline', async () => {
+    const { db, clock, provider, service } = harness();
+    const repository = {
+      ...repo,
+      claimLease: async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return repo.claimLease(...args);
+      }
+    };
+    const slowService = new GeneratorService(service.registry, repository, renderer, clock);
+    const instance = await slowService.create(db, 'fixture_clock', 'slow-claim', {}, 'Slow claim');
+    provider.fetchItems.mockClear();
+
+    const result = await runDueGenerators(db, slowService, {
+      workerId: 'slow-claim',
+      concurrency: 1,
+      roundBudgetMs: 80,
+      sourceBudgetMs: 40
+    });
+
+    expect(provider.fetchItems).not.toHaveBeenCalled();
+    expect(result.attempted).toBe(0);
+    expect(result.succeeded).toBe(0);
+    expect(result.deferred).toBe(1);
+    expect(result.backlog).toBe(1);
+    expect((await repo.getInstance(db, instance.id)).leaseOwner).toBeNull();
   });
 
   it('G02-R04 records bare, legitimate, and anomalous empties differently for manual and cron', async () => {
