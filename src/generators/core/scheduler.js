@@ -51,6 +51,9 @@ export async function runDueGenerators(db, service, options = {}) {
   }
 
   const tasks = dueInstances.map(instance => async () => {
+    if (!service.registry.has(instance.providerType)) {
+      return;
+    }
     attempted++;
     const instanceContext = { ...context };
     try {

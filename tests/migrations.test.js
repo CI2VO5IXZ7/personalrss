@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { renderRssFeed } from '../src/generators/core/renderer.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const migrationsDir = path.join(root, 'migrations');
@@ -354,7 +355,8 @@ describe('Remove push, bot, and monitor tables migrations (0009-0011)', () => {
     '0008_drop_legacy_instagram_tables.sql',
     '0009_remove_push.sql',
     '0010_remove_bot.sql',
-    '0011_remove_monitor.sql'
+    '0011_remove_monitor.sql',
+    '0012_remove_stock_generators.sql'
   ];
 
   it('applies all migrations to a fresh database and drops push/bot/monitor tables', () => {
@@ -401,5 +403,201 @@ describe('Remove push, bot, and monitor tables migrations (0009-0011)', () => {
 
     // Reapplying is idempotent
     expect(() => applyMigrations(db, allMigrations.slice(8))).not.toThrow();
+  });
+});
+
+describe('Remove stock generators migration (0012)', () => {
+  const through0007 = [
+    '0001_init.sql',
+    '0002_fix_unique_constraint.sql',
+    '0003_api_usage.sql',
+    '0004_post_meta_and_crawl_status.sql',
+    '0005_personal_info_hub.sql',
+    '0006_rss_secondary_dedupe_indexes.sql',
+    '0007_integrated_output_platform.sql'
+  ];
+
+  const allMigrations = [
+    ...through0007,
+    '0008_drop_legacy_instagram_tables.sql',
+    '0009_remove_push.sql',
+    '0010_remove_bot.sql',
+    '0011_remove_monitor.sql',
+    '0012_remove_stock_generators.sql'
+  ];
+
+  function count(db, sql) {
+    return db.prepare(sql).get().count;
+  }
+
+  function sequence(db, table) {
+    return db.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get(table).seq;
+  }
+
+  function seedMixedDatabase(db) {
+    db.exec(`
+      INSERT INTO rss_subscriptions (id, feed_url, feed_url_redacted, title)
+      VALUES (1, 'https://example.com/history.xml', 'history', 'History');
+      INSERT INTO rss_entries (id, subscription_id, entry_key, guid, link, title)
+      VALUES (1, 1, 'rss-entry-1', 'rss-guid-1', 'https://example.com/history/1', 'Old entry');
+      INSERT INTO notification_queue (id, kind, dedupe_key, payload_json, status)
+      VALUES (1, 'rss', 'dedupe-1', '{}', 'pending');
+
+      INSERT INTO generator_instances (id, provider_type, instance_key, display_name, config_json, status)
+      VALUES
+        (10, 'stock', '600519', 'Kweichow Moutai', '{}', 'active'),
+        (11, 'instagram', 'jjlin', 'JJ Lin', '{"configVersion":1}', 'active');
+
+      INSERT INTO generator_items (
+        id, generator_id, item_key, canonical_id, content_hash, title, description_html, link, published_at
+      ) VALUES
+        (31, 10, 'stock-quote-1', 'stock-canon-1', 'stock-hash-1', 'Moutai 1700', '<p>1700</p>', 'https://finance.sina.com.cn/realstock/company/sh600519/nc.shtml', '2026-08-10T01:59:00.000Z'),
+        (32, 10, 'stock-quote-2', 'stock-canon-2', 'stock-hash-2', 'Moutai 1701', '<p>1701</p>', 'https://finance.sina.com.cn/realstock/company/sh600519/nc.shtml', '2026-08-10T02:00:00.000Z'),
+        (41, 11, 'ig-item-1', 'ig-canonical-1', 'ig-hash-1', 'Hello', '<p>Hello</p>', 'https://www.instagram.com/p/ig-item-1/', '2026-07-14T04:00:00.000Z');
+
+      INSERT INTO generator_status (generator_id, last_result, last_item_count)
+      VALUES (10, 'success', 2), (11, 'success', 1);
+    `);
+  }
+
+  function snapshotInstagram(db) {
+    return {
+      instance: db.prepare(
+        `SELECT id, provider_type, instance_key, display_name, config_json, status
+         FROM generator_instances WHERE id = 11`
+      ).get(),
+      item: db.prepare(
+        `SELECT id, generator_id, item_key, canonical_id, content_hash, title, link, published_at
+         FROM generator_items WHERE generator_id = 11`
+      ).get(),
+      status: db.prepare(
+        `SELECT generator_id, last_result, last_item_count
+         FROM generator_status WHERE generator_id = 11`
+      ).get()
+    };
+  }
+
+  function renderInstagramGuid(item) {
+    const xml = renderRssFeed(
+      { title: 'JJ Lin', link: 'https://www.instagram.com/jjlin/', description: 'Instagram' },
+      [{
+        itemKey: item.item_key,
+        canonicalId: item.canonical_id,
+        link: item.link,
+        title: item.title,
+        descriptionHtml: '<p>Hello</p>',
+        publishedAt: item.published_at
+      }],
+      'https://example.com/feeds/11.xml'
+    );
+    const match = xml.match(/<guid isPermaLink="false">([^<]+)<\/guid>/);
+    return match?.[1] ?? '';
+  }
+
+  it('deletes only stock rows, keeps Instagram identity and historical RSS, and is safe to reapply', () => {
+    const db = new DatabaseSync(':memory:');
+    applyMigrations(db, through0007);
+    seedMixedDatabase(db);
+
+    const before = {
+      stockInstances: count(db, "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'stock'"),
+      stockItems: count(db, 'SELECT count(*) as count FROM generator_items WHERE generator_id = 10'),
+      stockStatus: count(db, 'SELECT count(*) as count FROM generator_status WHERE generator_id = 10'),
+      instagramInstances: count(db, "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'instagram'"),
+      instagramItems: count(db, 'SELECT count(*) as count FROM generator_items WHERE generator_id = 11'),
+      instagramStatus: count(db, 'SELECT count(*) as count FROM generator_status WHERE generator_id = 11'),
+      rssSubscriptions: count(db, 'SELECT count(*) as count FROM rss_subscriptions'),
+      rssEntries: count(db, 'SELECT count(*) as count FROM rss_entries'),
+      notificationQueue: count(db, 'SELECT count(*) as count FROM notification_queue'),
+      instanceSequence: sequence(db, 'generator_instances'),
+      itemSequence: sequence(db, 'generator_items')
+    };
+    expect(before).toEqual({
+      stockInstances: 1,
+      stockItems: 2,
+      stockStatus: 1,
+      instagramInstances: 1,
+      instagramItems: 1,
+      instagramStatus: 1,
+      rssSubscriptions: 1,
+      rssEntries: 1,
+      notificationQueue: 1,
+      instanceSequence: 11,
+      itemSequence: 41
+    });
+
+    const instagramBefore = snapshotInstagram(db);
+    const guidBefore = renderInstagramGuid(instagramBefore.item);
+    expect(guidBefore).toBe('ig-canonical-1');
+
+    applyMigrations(db, ['0012_remove_stock_generators.sql']);
+
+    expect({
+      stockInstances: count(db, "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'stock'"),
+      stockItems: count(db, 'SELECT count(*) as count FROM generator_items WHERE generator_id = 10'),
+      stockStatus: count(db, 'SELECT count(*) as count FROM generator_status WHERE generator_id = 10'),
+      instagramInstances: count(db, "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'instagram'"),
+      instagramItems: count(db, 'SELECT count(*) as count FROM generator_items WHERE generator_id = 11'),
+      instagramStatus: count(db, 'SELECT count(*) as count FROM generator_status WHERE generator_id = 11'),
+      rssSubscriptions: count(db, 'SELECT count(*) as count FROM rss_subscriptions'),
+      rssEntries: count(db, 'SELECT count(*) as count FROM rss_entries'),
+      notificationQueue: count(db, 'SELECT count(*) as count FROM notification_queue'),
+      instanceSequence: sequence(db, 'generator_instances'),
+      itemSequence: sequence(db, 'generator_items')
+    }).toEqual({
+      stockInstances: 0,
+      stockItems: 0,
+      stockStatus: 0,
+      instagramInstances: 1,
+      instagramItems: 1,
+      instagramStatus: 1,
+      rssSubscriptions: 1,
+      rssEntries: 1,
+      notificationQueue: 1,
+      instanceSequence: 11,
+      itemSequence: 41
+    });
+
+    const instagramAfter = snapshotInstagram(db);
+    expect(instagramAfter).toEqual(instagramBefore);
+    expect(instagramAfter.instance.id).toBe(11);
+    expect(renderInstagramGuid(instagramAfter.item)).toBe(guidBefore);
+
+    expect(db.prepare('SELECT id, entry_key, guid FROM rss_entries').get()).toEqual({
+      id: 1,
+      entry_key: 'rss-entry-1',
+      guid: 'rss-guid-1'
+    });
+
+    applyMigrations(db, ['0012_remove_stock_generators.sql']);
+    expect(count(db, "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'stock'")).toBe(0);
+    expect(snapshotInstagram(db)).toEqual(instagramBefore);
+    expect(count(db, 'SELECT count(*) as count FROM rss_entries')).toBe(1);
+    expect(sequence(db, 'generator_instances')).toBe(11);
+  });
+
+  it('applies every migration from 0001 on an empty database', () => {
+    const db = new DatabaseSync(':memory:');
+    expect(() => applyMigrations(db, allMigrations)).not.toThrow();
+
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
+    expect(tables).toContain('generator_instances');
+    expect(tables).toContain('generator_items');
+    expect(tables).toContain('generator_status');
+    expect(count(db, 'SELECT count(*) as count FROM generator_instances')).toBe(0);
+
+    expect(() => applyMigrations(db, ['0012_remove_stock_generators.sql'])).not.toThrow();
+    expect(count(db, 'SELECT count(*) as count FROM generator_instances')).toBe(0);
+  });
+
+  it('does not reset sequences or mention unrelated tables', () => {
+    const sql = readMigration('0012_remove_stock_generators.sql');
+    expect(sql).toContain('BEGIN TRANSACTION;');
+    expect(sql).toContain('COMMIT;');
+    expect(sql).not.toMatch(/DELETE\s+FROM\s+sqlite_sequence/i);
+    expect(sql.toUpperCase()).not.toContain('VACUUM');
+    expect(sql).not.toContain('rss_subscriptions');
+    expect(sql).not.toContain('rss_entries');
+    expect(sql).not.toContain('notification_queue');
   });
 });

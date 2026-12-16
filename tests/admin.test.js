@@ -60,17 +60,17 @@ describe('Admin API', () => {
   });
 
   it('creates a generator from the JSON body', async () => {
-    const created = { id: 2, providerType: 'stock', instanceKey: '600519', displayName: 'Kweichow Moutai', status: 'active' };
+    const created = { id: 2, providerType: 'instagram', instanceKey: 'jjlin', displayName: 'JJ Lin', status: 'active' };
     generatorService.create.mockResolvedValue(created);
 
     const response = await request('/api/generators', {
       method: 'POST',
-      body: JSON.stringify({ type: 'stock', instanceKey: '600519', displayName: 'Kweichow Moutai' })
+      body: JSON.stringify({ type: 'instagram', instanceKey: 'jjlin', displayName: 'JJ Lin' })
     });
 
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual(created);
-    expect(generatorService.create).toHaveBeenCalledWith(db, 'stock', '600519', {}, 'Kweichow Moutai');
+    expect(generatorService.create).toHaveBeenCalledWith(db, 'instagram', 'jjlin', {}, 'JJ Lin');
   });
 
   it('validates the create body', async () => {
@@ -124,6 +124,15 @@ describe('Admin API', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true });
     expect(generatorService.remove).toHaveBeenCalledWith(db, 3);
+  });
+
+  it('returns 404 when refreshing an unsupported provider', async () => {
+    generatorService.refresh.mockRejectedValue(new Error('Unsupported provider type: stock'));
+
+    const response = await request('/api/generators/4/refresh', { method: 'POST' });
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Unsupported provider type: stock' });
   });
 
   it('returns 404 when a lifecycle operation does not find the generator', async () => {

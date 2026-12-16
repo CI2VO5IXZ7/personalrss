@@ -1,6 +1,6 @@
 # PersonalRSS — 个人 RSS 生成器
 
-PersonalRSS 是一个基于 Cloudflare Workers + D1 的轻量 RSS 生成平台，将 Instagram 公开主页和 A 股行情转换为标准 RSS 2.0 订阅源，配合 Web 管理面板进行管理。
+PersonalRSS 是一个基于 Cloudflare Workers + D1 的轻量 RSS 生成平台，将 Instagram 公开主页转换为标准 RSS 2.0 订阅源，配合 Web 管理面板进行管理。
 
 ---
 
@@ -16,10 +16,10 @@ PersonalRSS 是一个基于 Cloudflare Workers + D1 的轻量 RSS 生成平台�
      ▼           ▼           ▼
   Generator   Web Admin    Proxy
   Instagram   /admin       /img
-  A股行情     /api/*       /media
+              /api/*       /media
 ```
 
-- **Generator**：从 Instagram 公开主页抓取帖子、从新浪/腾讯获取 A 股实时行情，生成标准 RSS 2.0 订阅源（`/feeds/<id>.xml`）
+- **Generator**：从 Instagram 公开主页抓取帖子，生成标准 RSS 2.0 订阅源（`/feeds/<id>.xml`）
 - **Web Admin**：暗色主题 Web 管理面板，支持添加/暂停/恢复/删除 Generator，手动刷新
 - **Proxy**：图片和视频代理，绕过 Instagram CDN 防盗链
 
@@ -29,7 +29,6 @@ PersonalRSS 是一个基于 Cloudflare Workers + D1 的轻量 RSS 生成平台�
 
 - **Cron 触发器**：每 10 分钟触发一次（`*/10 * * * *`）
 - Generator 到期实例自动刷新，数据缓存保留最近 100 条
-- 股票行情在非交易时段自动跳过
 
 ---
 
@@ -106,7 +105,6 @@ src/
     core/                          # Generator 核心（服务/仓储/路由/调度/渲染）
     providers/
       instagram/                   # Instagram → RSS Provider
-      stock/                       # A股行情 → RSS Provider
     registry.js                    # Provider 注册表
 migrations/                        # D1 数据库迁移
 tests/                             # Vitest 测试

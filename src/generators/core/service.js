@@ -172,7 +172,7 @@ export class GeneratorService {
 
     const provider = this.registry.get(instance.providerType);
     if (!provider) {
-      throw new Error(`Unsupported provider type: ${instance.providerType}`);
+      return null;
     }
 
     const context = { db };

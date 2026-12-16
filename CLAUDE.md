@@ -2,9 +2,9 @@
 
 ## Project Overview
 
-**personalrss** (package: `social-rss-bridge`) is a Cloudflare Workers app that converts Instagram profiles and A-share stock quotes into standard RSS 2.0 feeds. It uses a Generator provider pattern and a web admin panel for management.
+**personalrss** (package: `social-rss-bridge`) is a Cloudflare Workers app that converts Instagram profiles into standard RSS 2.0 feeds. It uses a Generator provider pattern and a web admin panel for management.
 
-- **Generator**: Produces RSS 2.0 feeds from registered providers (Instagram, Stock) under `/feeds/<id>.xml`.
+- **Generator**: Produces RSS 2.0 feeds from registered providers (Instagram) under `/feeds/<id>.xml`.
 - **Web Admin**: Dark-themed management UI at `/admin` with Bearer token auth.
 
 **Runtime**: Cloudflare Workers (edge serverless, V8 isolates)
@@ -36,10 +36,9 @@ src/
     providers/
       instagram/index.js                  # Instagram provider (scrapes public profiles)
       instagram/fetcher.js                # Low-level IG API calls (no auth required)
-      stock/index.js                      # A-share stock provider (Sina/Tencent quotes)
-    registry.js                           # Static provider registry (instagram, stock)
+    registry.js                           # Static provider registry (instagram)
 
-migrations/                               # D1 SQL migrations (0001_init → 0011_remove_monitor)
+migrations/                               # D1 SQL migrations (0001_init → 0012_remove_stock_generators)
 .github/workflows/deploy.yml              # GitHub Actions deploy workflow
 wrangler.toml                             # Cloudflare Workers config
 deploy.sh                                 # One-click setup + deploy script
@@ -81,7 +80,7 @@ npm test             # Vitest test suite (14 files, 275 tests)
 ### Generator Provider Contract
 
 Each provider implements:
-- `type` — string identifier (e.g. `instagram`, `stock`)
+- `type` — string identifier (e.g. `instagram`)
 - `displayName` — human-readable name
 - `validateConfig(config, context)` — validate and normalize config
 - `fetchItems(instance, context)` — return `{items: [...], meta: {...}}`
@@ -111,8 +110,8 @@ Each provider implements:
 ## Testing
 
 - **Framework**: Vitest
-- **14 test files, 275 tests**
-- Key test areas: generator contract/service/repository/renderer/scheduler, stock/instagram providers, admin API, migrations, security/URL, cron
+- **13 test files, 256 tests**
+- Key test areas: generator contract/service/repository/renderer/scheduler, instagram provider, admin API, migrations, security/URL, cron
 
 ---
 

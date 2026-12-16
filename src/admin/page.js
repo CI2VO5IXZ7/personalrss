@@ -83,8 +83,8 @@ const adminPage = `<!doctype html>
     <section class="card">
       <h2>Add generator</h2>
       <form id="addForm" class="add-grid">
-        <div><label for="typeInput">Type</label><select id="typeInput"><option value="instagram">Instagram</option><option value="stock">Stock</option></select></div>
-        <div><label for="keyInput">Key</label><input id="keyInput" required placeholder="username or stock code"></div>
+        <div><label for="typeInput">Type</label><select id="typeInput"><option value="instagram">Instagram</option></select></div>
+        <div><label for="keyInput">Key</label><input id="keyInput" required placeholder="Instagram username"></div>
         <div><label for="nameInput">Display name</label><input id="nameInput" placeholder="Optional"></div>
         <button id="addButton" class="btn" type="submit">Add</button>
       </form>

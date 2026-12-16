@@ -110,6 +110,16 @@ describe('Generator Service', () => {
       await expect(service.create(db, 'unsupported', 'test_key', {}, 'Display Name'))
         .rejects.toThrow('Unsupported generator provider type: unsupported');
     });
+
+    it('rejects stock and does not write a row', async () => {
+      await expect(service.create(db, 'stock', '600519', {}, 'Moutai'))
+        .rejects.toThrow('Unsupported generator provider type: stock');
+
+      const { results } = await db.prepare(
+        "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'stock'"
+      ).all();
+      expect(results[0].count).toBe(0);
+    });
   });
 
   describe('list, get, pause, resume, remove', () => {
@@ -346,6 +356,17 @@ describe('Generator Service', () => {
       // Nonexistent instance should return null (indicating 404)
       const nonexistentXml = await service.getFeed(db, 999, feedUrl);
       expect(nonexistentXml).toBeNull();
+    });
+
+    it('returns null for a leftover stock instance instead of throwing', async () => {
+      db.exec(`
+        INSERT INTO generator_instances (id, provider_type, instance_key, display_name, config_json, status)
+        VALUES (4, 'stock', '600519', 'Moutai', '{}', 'active');
+        INSERT INTO generator_items (generator_id, item_key, canonical_id, link, title)
+        VALUES (4, 'stock-quote-1', 'stock-canon-1', 'https://example.com/quote', 'Moutai');
+      `);
+
+      await expect(service.getFeed(db, 4, 'https://example.com/feeds/4.xml')).resolves.toBeNull();
     });
   });
 });
