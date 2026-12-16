@@ -877,7 +877,15 @@ export async function commitRefresh(db, generatorId, {
   });
   statements.push(...stateStatements);
 
-  const results = await db.batch(statements);
+  let results;
+  try {
+    results = await db.batch(statements);
+  } catch (err) {
+    if (isLeaseBatchRollback(err)) {
+      return { committed: false, insertedCount: 0 };
+    }
+    throw err;
+  }
   let insertedCount = 0;
   for (const index of insertIndexes) {
     insertedCount += results[index].meta?.changes || 0;
@@ -886,6 +894,11 @@ export async function commitRefresh(db, generatorId, {
     committed: results[stateIndex + 1].meta.changes > 0,
     insertedCount
   };
+}
+
+function isLeaseBatchRollback(err) {
+  const message = String(err?.message || err?.cause?.message || err);
+  return message.includes('NOT NULL constraint failed: generator_instances.status');
 }
 
 function buildLeasedStateStatements(db, id, { lease, nowIso, nextRefreshAt, statusUpdates, instanceStatus }) {
@@ -941,14 +954,28 @@ function buildLeasedStateStatements(db, id, { lease, nowIso, nextRefreshAt, stat
     throw new Error('Invalid nextRefreshAt value type');
   }
 
-  const instanceParams = [nextRefreshAtStr];
-  let instanceSql = `UPDATE generator_instances SET next_refresh_at = ?, lease_owner = NULL, lease_until = NULL, updated_at = datetime('now')`;
+  const held = `lease_owner = ? AND instance_version = ? AND status = 'active' AND lease_until > ${LEASE_DB_NOW}`;
+  const statusExpr = instanceStatus !== null && instanceStatus !== undefined ? '?' : 'status';
+  const instanceSql = `UPDATE generator_instances SET
+      next_refresh_at = CASE WHEN ${held} THEN ? ELSE next_refresh_at END,
+      lease_owner = CASE WHEN ${held} THEN NULL ELSE lease_owner END,
+      lease_until = CASE WHEN ${held} THEN NULL ELSE lease_until END,
+      status = CASE WHEN ${held} THEN ${statusExpr} ELSE NULL END,
+      updated_at = datetime('now')
+    WHERE id = ?`;
+  const heldParams = [lease.owner, lease.instanceVersion];
+  const instanceParams = [
+    ...heldParams,
+    nextRefreshAtStr,
+    ...heldParams,
+    ...heldParams
+  ];
   if (instanceStatus !== null && instanceStatus !== undefined) {
-    instanceSql += `, status = ?`;
-    instanceParams.push(instanceStatus);
+    instanceParams.push(...heldParams, instanceStatus);
+  } else {
+    instanceParams.push(...heldParams);
   }
-  instanceSql += ` WHERE id = ? AND lease_owner = ? AND instance_version = ? AND status = 'active' AND lease_until > ${LEASE_DB_NOW}`;
-  instanceParams.push(id, lease.owner, lease.instanceVersion);
+  instanceParams.push(id);
 
   return [
     db.prepare(statusSql).bind(...statusParams),

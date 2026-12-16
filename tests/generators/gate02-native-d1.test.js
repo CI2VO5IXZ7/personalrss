@@ -135,6 +135,50 @@ describe('G02-R02 native D1 batch lease clock', () => {
     expect(status.lastItemCount).toBe(2);
   });
 
+  it('rolls back every write when the lease expires during the batch', async () => {
+    const instance = await seed(db, 'native-mid-batch');
+    const before = await repo.getItems(db, instance.id, 200);
+    const lease = await repo.claimLease(db, instance.id, {
+      owner: 'native-mid-owner',
+      nowIso: new Date().toISOString(),
+      leaseUntil: new Date(Date.now() + 15).toISOString(),
+      requireDue: false
+    });
+    const items = Array.from({ length: 120 }, (_, index) => ({
+      itemKey: `mid-${index}`,
+      canonicalId: `mid-${index}`,
+      title: 'm'.repeat(8000),
+      rawImages: [],
+      publishedAt: '2026-07-14T04:01:00.000Z'
+    }));
+
+    const committed = await repo.commitRefresh(db, instance.id, {
+      lease,
+      nowIso: new Date().toISOString(),
+      nextRefreshAt: new Date(Date.now() + 60_000),
+      retentionLimit: 200,
+      items,
+      statusUpdates: {
+        lastResult: 'success',
+        lastSuccessAt: new Date(),
+        lastItemCount: items.length,
+        consecutiveFailures: 0,
+        lastError: '',
+        lastAttemptAt: new Date(),
+        lastDurationMs: 1
+      }
+    });
+
+    const after = await repo.getItems(db, instance.id, 200);
+    expect(committed.committed).toBe(false);
+    expect(committed.insertedCount).toBe(0);
+    expect(after.map(item => item.itemKey).sort()).toEqual(before.map(item => item.itemKey).sort());
+    const status = await repo.getStatus(db, instance.id);
+    expect(status.lastResult).toBe('success');
+    expect(status.lastSuccessAt).toBe('2026-07-14T03:30:00.000Z');
+    expect((await repo.getInstance(db, instance.id)).nextRefreshAt).toBeNull();
+  });
+
   it('rejects a lease that another owner already took', async () => {
     const instance = await seed(db, 'native-taken');
     const lease = await repo.claimLease(db, instance.id, {
