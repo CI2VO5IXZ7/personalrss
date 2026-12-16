@@ -153,10 +153,18 @@ export class GeneratorService {
         status: 'active'
       };
       const fetched = await provider.fetchItems(draft, { ...context, signal: controller.signal });
+      const emptyKind = classifyEmpty(fetched || { items: [] });
+      if (emptyKind === 'anomalous' || emptyKind === 'unattested') {
+        throw new RefreshOutcomeError(
+          emptyKind === 'anomalous' ? 'anomalous empty result' : 'unattested empty result',
+          { category: emptyKind === 'anomalous' ? FETCH_ERROR.ANOMALOUS_EMPTY : FETCH_ERROR.UNATTESTED_EMPTY }
+        );
+      }
       const rawItems = Array.isArray(fetched?.items) ? fetched.items.slice(0, 3) : [];
       return {
         ok: true,
         persisted: false,
+        emptyClass: emptyKind === 'legitimate' ? 'legitimate' : 'items',
         preview: rawItems.map(item => ({
           title: String(item?.title || item?.shortcode || item?.id || '').slice(0, 140)
         }))
@@ -196,7 +204,7 @@ export class GeneratorService {
       throw new Error('retentionLimit must be a positive integer');
     }
 
-    const instance = await this.repository.getInstance(db, id);
+    let instance = await this.repository.getInstance(db, id);
     if (!instance) {
       throw new Error(`Instance not found: ${id}`);
     }
@@ -204,16 +212,14 @@ export class GeneratorService {
       throw new Error(`Instance is not refreshable: ${instance.status}`);
     }
 
-    const provider = this.registry.get(instance.providerType);
-    if (!provider) {
-      throw new Error(`Unsupported provider type: ${instance.providerType}`);
-    }
-
-    const intervalMinutes = resolveInterval(instance.intervalMinutes, SUGGESTED_SOCIAL_INTERVAL_MINUTES);
     const context = options.context || { db };
     const random = typeof options.random === 'function'
       ? options.random
       : (typeof context.random === 'function' ? context.random : Math.random);
+
+    if (typeof options.beforeClaim === 'function') {
+      await options.beforeClaim(instance);
+    }
 
     const lease = options.lease || await this.repository.claimLease(db, id, {
       owner: options.leaseOwner || `manual:${id}:${this.clock.now().toISOString()}`,
@@ -224,6 +230,16 @@ export class GeneratorService {
     if (!lease) {
       throw new LeaseBusyError(id);
     }
+
+    instance = await this.repository.getInstance(db, id);
+    if (!instance || instance.status !== 'active' || instance.leaseOwner !== lease.owner || instance.instanceVersion !== lease.instanceVersion) {
+      throw new LeaseLostError();
+    }
+    const provider = this.registry.get(instance.providerType);
+    if (!provider) {
+      throw new Error(`Unsupported provider type: ${instance.providerType}`);
+    }
+    const intervalMinutes = resolveInterval(instance.intervalMinutes, SUGGESTED_SOCIAL_INTERVAL_MINUTES);
 
     const startedAt = this.clock.now();
     const startTime = startedAt.getTime();

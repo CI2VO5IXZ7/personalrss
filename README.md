@@ -27,7 +27,7 @@ PersonalRSS 是一个基于 Cloudflare Workers + D1 的轻量 RSS 生成平台�
 
 ## 运行与调度
 
-- **Cron 触发器**：每 10 分钟触发一次（`*/10 * * * *`）
+- **Cron 触发器**：每分钟唤醒一次（`* * * * *`）。每个订阅仍按自己的 `interval_minutes` 到期后才抓取，不是每个源每分钟都请求上游。
 - Generator 到期实例自动刷新，数据缓存保留最近 100 条
 
 ---
@@ -39,7 +39,12 @@ PersonalRSS 是一个基于 Cloudflare Workers + D1 的轻量 RSS 生成平台�
 | `GET` | `/feeds/:id.xml` | 公开 | RSS 订阅源 |
 | `GET` | `/admin` | Bearer Token | Web 管理面板 |
 | `GET` | `/api/generators` | Bearer Token | 列出所有 Generator |
-| `POST` | `/api/generators` | Bearer Token | 添加 Generator |
+| `GET` | `/api/providers` | Bearer Token | 已注册 provider 的表单描述 |
+| `POST` | `/api/generators` | Bearer Token | 添加 Generator。新建公开源必须带 `publicAccessConfirmed: true` |
+| `GET` | `/api/generators/:id` | Bearer Token | 单个订阅 |
+| `PATCH` | `/api/generators/:id` | Bearer Token | 改名称、间隔或白名单配置。不能改平台或账号 |
+| `GET` | `/api/generators/:id/items` | Bearer Token | 已入库条目预览，最多 20 条 |
+| `POST` | `/api/generators/validate` | Bearer Token | 验证上游，不写库 |
 | `POST` | `/api/generators/:id/refresh` | Bearer Token | 手动刷新 |
 | `POST` | `/api/generators/:id/pause` | Bearer Token | 暂停 |
 | `POST` | `/api/generators/:id/resume` | Bearer Token | 恢复 |

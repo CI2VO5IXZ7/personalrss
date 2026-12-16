@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAdminRouter } from '../src/admin/routes.js';
+import { RefreshOutcomeError, FETCH_ERROR } from '../src/generators/core/errors.js';
 
 describe('Admin API', () => {
   let generatorService;
@@ -202,6 +203,31 @@ describe('Admin API', () => {
       summary: { total: 3, active: 3, paused: 0, attention: 0 }
     });
     expect(generatorService.listForAdmin).toHaveBeenCalledWith(db);
+  });
+
+  it('rejects unknown fields when editing a generator', async () => {
+    const response = await request('/api/generators/3', {
+      method: 'PATCH',
+      body: JSON.stringify({ displayName: 'Renamed', unexpected: true })
+    });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).code).toBe('unknown_field');
+    expect(generatorService.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it('does not report an anomalous preview as success', async () => {
+    generatorService.validateDraft.mockRejectedValue(new RefreshOutcomeError('anomalous empty result', {
+      category: FETCH_ERROR.ANOMALOUS_EMPTY
+    }));
+
+    const response = await request('/api/generators/validate', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'instagram', instanceKey: 'jjlin' })
+    });
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).ok).toBeUndefined();
   });
 
   it('rejects invalid generator IDs before calling the service', async () => {

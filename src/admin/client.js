@@ -4,6 +4,7 @@ export const adminScript = `
   try { localStorage.removeItem(storageKey); } catch (e) {}
   try { sessionStorage.removeItem(storageKey); } catch (e) {}
   var token = '';
+  var session = 0;
   var providers = [];
   var generators = [];
   var busyRefresh = {};
@@ -25,7 +26,15 @@ export const adminScript = `
   }
 
   function showLogin() {
+    session += 1;
     token = '';
+    generators = [];
+    var input = document.getElementById('tokenInput');
+    if (input) input.value = '';
+    if (list) list.replaceChildren();
+    if (preview) preview.replaceChildren();
+    if (createMessage) createMessage.textContent = '';
+    if (createForm) createForm.reset();
     dashboard.classList.add('hidden');
     loginView.classList.remove('hidden');
   }
@@ -36,11 +45,14 @@ export const adminScript = `
   }
 
   async function api(path, options) {
+    var stamp = session;
     var config = options || {};
     config.headers = Object.assign({}, config.headers, { Authorization: 'Bearer ' + token });
     if (config.body) config.headers['Content-Type'] = 'application/json';
     var response = await fetch(path, config);
+    if (stamp !== session) throw new Error('已退出');
     var data = await response.json().catch(function () { return {}; });
+    if (stamp !== session) throw new Error('已退出');
     if (response.status === 401) {
       showLogin();
       throw new Error('登录已失效');
@@ -63,7 +75,20 @@ export const adminScript = `
     return wrap;
   }
 
+  function providerByType(value) {
+    for (var i = 0; i < providers.length; i += 1) {
+      if (providers[i].type === value) return providers[i];
+    }
+    return providers[0] || null;
+  }
+
+  function selectedProvider() {
+    var type = document.getElementById('typeInput');
+    return providerByType(type ? type.value : '');
+  }
+
   function renderCreateForm() {
+    var previousType = document.getElementById('typeInput') ? document.getElementById('typeInput').value : '';
     createForm.replaceChildren();
     var type = document.createElement('select');
     type.id = 'typeInput';
@@ -73,19 +98,30 @@ export const adminScript = `
       option.textContent = provider.displayName;
       type.appendChild(option);
     });
-    var key = document.createElement('input');
-    key.id = 'keyInput';
-    key.required = true;
-    key.placeholder = 'Instagram 用户名';
+    if (previousType) type.value = previousType;
+    type.addEventListener('change', renderCreateForm);
+    var provider = providerByType(type.value);
+    var fieldsHost = document.createElement('div');
+    fieldsHost.id = 'dynamicFields';
+    (provider && provider.fields ? provider.fields : []).forEach(function (spec) {
+      if (spec.editable === false && spec.key !== 'instanceKey') return;
+      var input = document.createElement('input');
+      input.id = spec.key === 'instanceKey' ? 'keyInput' : ('field-' + spec.key);
+      input.required = !!spec.required;
+      input.placeholder = spec.label || spec.key;
+      input.autocomplete = 'off';
+      fieldsHost.appendChild(field(spec.label || spec.key, input));
+    });
     var name = document.createElement('input');
     name.id = 'nameInput';
     name.placeholder = '显示名称';
+    name.autocomplete = 'off';
     var interval = document.createElement('input');
     interval.id = 'intervalInput';
     interval.type = 'number';
-    interval.min = '1';
-    interval.max = '1440';
-    interval.value = '1';
+    interval.min = String((provider && provider.intervalMin) || 1);
+    interval.max = String((provider && provider.intervalMax) || 1440);
+    interval.value = String((provider && provider.defaultIntervalMinutes) || 1);
     var confirm = document.createElement('input');
     confirm.id = 'publicConfirm';
     confirm.type = 'checkbox';
@@ -102,7 +138,7 @@ export const adminScript = `
     submit.type = 'submit';
     submit.textContent = '创建';
     createForm.appendChild(field('平台', type));
-    createForm.appendChild(field('账号', key));
+    createForm.appendChild(fieldsHost);
     createForm.appendChild(field('名称', name));
     createForm.appendChild(field('轮询间隔（分钟）', interval));
     createForm.appendChild(confirmLabel);
@@ -118,12 +154,15 @@ export const adminScript = `
         method: 'POST',
         body: JSON.stringify({
           type: document.getElementById('typeInput').value,
-          instanceKey: document.getElementById('keyInput').value
+          instanceKey: document.getElementById('keyInput').value,
+          config: collectConfig()
         })
       });
       var lines = (result.preview || []).map(function (item) { return item.title || '（无标题）'; });
       preview.textContent = lines.length ? lines.join('\\n') : '没有可预览的新条目。验证没有落库。';
-      createMessage.textContent = '验证完成，未创建订阅。';
+      createMessage.textContent = result.emptyClass === 'legitimate'
+        ? '上游确认目前没有新条目。验证没有落库。'
+        : '验证完成，未创建订阅。';
     } catch (error) {
       createMessage.textContent = error.message;
     }
@@ -232,6 +271,17 @@ export const adminScript = `
     renderList();
   }
 
+  function collectConfig() {
+    var config = {};
+    var provider = selectedProvider();
+    (provider && provider.fields ? provider.fields : []).forEach(function (spec) {
+      if (spec.key === 'instanceKey' || spec.config !== true) return;
+      var input = document.getElementById('field-' + spec.key);
+      if (input && input.value !== '') config[spec.key] = input.value;
+    });
+    return config;
+  }
+
   async function editGenerator(generator) {
     var name = window.prompt('显示名称', generator.displayName || '');
     if (name === null) return;
@@ -327,7 +377,8 @@ export const adminScript = `
           instanceKey: document.getElementById('keyInput').value,
           displayName: document.getElementById('nameInput').value,
           intervalMinutes: Number(document.getElementById('intervalInput').value),
-          publicAccessConfirmed: true
+          publicAccessConfirmed: true,
+          config: collectConfig()
         })
       });
       createMessage.textContent = '已创建。';

@@ -11,9 +11,9 @@ const adminPage = `<!DOCTYPE html>
     <section class="card login-card">
       <h1>PersonalRSS</h1>
       <p class="muted">管理令牌只保存在这次页面的内存里。刷新后需要重新登录。</p>
-      <form id="loginForm">
+      <form id="loginForm" method="post" action="/admin" autocomplete="off">
         <label for="tokenInput">管理令牌</label>
-        <input id="tokenInput" name="token" type="password" autocomplete="current-password" required>
+        <input id="tokenInput" type="password" autocomplete="off" required>
         <button id="loginButton" class="btn" type="submit">登录</button>
         <p id="loginError" class="error" role="alert"></p>
       </form>

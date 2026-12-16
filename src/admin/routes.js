@@ -81,22 +81,20 @@ function rejectCrossSite(c) {
 export function createAdminRouter(generatorService) {
   const router = new Hono();
 
-  router.use('*', async (c, next) => {
+  router.use('/api/*', async (c, next) => {
     const blocked = rejectCrossSite(c);
     if (blocked) {
       for (const [key, value] of Object.entries(SECURITY_HEADERS)) blocked.headers.set(key, value);
       return blocked;
     }
-    await next();
-    for (const [key, value] of Object.entries(SECURITY_HEADERS)) c.header(key, value);
-  });
-
-  router.use('/api/*', async (c, next) => {
     const adminToken = c.env?.ADMIN_TOKEN;
     if (!adminToken || c.req.header('Authorization') !== `Bearer ${adminToken}`) {
-      return c.json({ error: 'Unauthorized', code: 'unauthorized' }, 401);
+      const response = c.json({ error: 'Unauthorized', code: 'unauthorized' }, 401);
+      for (const [key, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(key, value);
+      return response;
     }
     await next();
+    for (const [key, value] of Object.entries(SECURITY_HEADERS)) c.header(key, value);
   });
 
   router.get('/api/providers', (c) => {
@@ -226,8 +224,11 @@ export function createAdminRouter(generatorService) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: 'Invalid JSON body', code: 'bad_request' }, 400);
     }
-    if ('instanceKey' in body || 'type' in body || 'providerType' in body || 'id' in body) {
-      return c.json({ error: 'provider and account key cannot be changed', code: 'bad_request' }, 400);
+    const allowedKeys = new Set(['displayName', 'intervalMinutes', 'config']);
+    for (const key of Object.keys(body)) {
+      if (!allowedKeys.has(key)) {
+        return c.json({ error: `Unknown field: ${key}`, code: 'unknown_field' }, 400);
+      }
     }
     if (hasSecretKey(body)) return c.json({ error: 'Refusing credential fields', code: 'bad_request' }, 400);
     const { displayName, intervalMinutes, config } = body;

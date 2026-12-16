@@ -21,6 +21,7 @@ h1, h2 { margin: 0 0 8px; font-weight: 700; }
 .muted { color: #A1A1AA; margin: 0; }
 .error { color: #FCA5A5; min-height: 1.2em; }
 .topbar, .toolbar, .row-actions, .form-grid { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+#dynamicFields { display: contents; }
 .topbar { justify-content: space-between; align-items: center; margin-bottom: 16px; }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .stats strong { display: block; font-size: 28px; }
