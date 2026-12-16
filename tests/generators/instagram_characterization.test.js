@@ -12,8 +12,16 @@ function makeIgResponse(body, { status = 200, ok = true } = {}) {
   });
 }
 
-function makeJsonErrorResponse(status) {
-  return Promise.resolve({ ok: false, status });
+function makeJsonErrorResponse(status, headers = {}) {
+  return Promise.resolve({
+    ok: false,
+    status,
+    headers: {
+      get(name) {
+        return headers[String(name).toLowerCase()] ?? null;
+      }
+    }
+  });
 }
 
 function makeProfileBody(overrides = {}) {
@@ -163,33 +171,50 @@ describe('Instagram fetcher characterization (legacy crawler behavior)', () => {
       .rejects.toThrow('No user data in Instagram API response');
   });
 
-  it('retries on 401 and eventually succeeds', async () => {
-    const body = makeProfileBody();
-    const fetch = vi.fn(() => {
-      if (fetch.mock.calls.length === 1) return makeJsonErrorResponse(401);
-      return makeIgResponse(body);
-    });
+  it('does not retry 401 and marks it as an access restriction', async () => {
+    const fetch = vi.fn(() => makeJsonErrorResponse(401));
     const sleep = makeSleep();
 
-    await fetchProfile('jjlin', { fetch, sleep, getRandom: makeGetRandom() });
+    await expect(fetchProfile('jjlin', { fetch, sleep, getRandom: makeGetRandom() }))
+      .rejects.toMatchObject({
+        message: 'Instagram API HTTP 401',
+        status: 401,
+        category: 'restricted'
+      });
 
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(sleep).toHaveBeenCalledTimes(1);
-    expect(sleep).toHaveBeenCalledWith(800);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
-  it('retries on 403 and eventually succeeds', async () => {
-    const body = makeProfileBody();
-    const fetch = vi.fn(() => {
-      if (fetch.mock.calls.length === 1) return makeJsonErrorResponse(403);
-      return makeIgResponse(body);
-    });
+  it('does not retry 403 and marks it as an access restriction', async () => {
+    const fetch = vi.fn(() => makeJsonErrorResponse(403));
     const sleep = makeSleep();
 
-    await fetchProfile('jjlin', { fetch, sleep, getRandom: makeGetRandom() });
+    await expect(fetchProfile('jjlin', { fetch, sleep, getRandom: makeGetRandom() }))
+      .rejects.toMatchObject({
+        message: 'Instagram API HTTP 403',
+        status: 403,
+        category: 'restricted'
+      });
 
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('does not sleep inside the worker when Retry-After is longer than a short delay', async () => {
+    const fetch = vi.fn(() => makeJsonErrorResponse(429, { 'retry-after': '120' }));
+    const sleep = makeSleep();
+
+    await expect(fetchProfile('jjlin', { fetch, sleep, getRandom: makeGetRandom() }))
+      .rejects.toMatchObject({
+        message: 'Instagram API HTTP 429',
+        status: 429,
+        category: 'rate_limited',
+        retryAfterSeconds: 120
+      });
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   it('retries on 429 and eventually succeeds', async () => {

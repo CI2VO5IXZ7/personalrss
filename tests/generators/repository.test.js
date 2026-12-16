@@ -18,7 +18,8 @@ function applyAllMigrations(db) {
     '0004_post_meta_and_crawl_status.sql',
     '0005_personal_info_hub.sql',
     '0006_rss_secondary_dedupe_indexes.sql',
-    '0007_integrated_output_platform.sql'
+    '0007_integrated_output_platform.sql',
+    '0013_generator_lease_native_id.sql'
   ];
   for (const file of files) {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
@@ -377,11 +378,12 @@ describe('Generator Repository', () => {
       expect(await repo.saveItem(db, inst.id, itemEmpty)).toBe(true);
       expect(await repo.saveItem(db, inst.id, itemEmpty2)).toBe(true); // Should succeed!
 
-      // Duplicate canonicalId (non-empty) -> should be ignored, returning false
+      // Same canonical id updates the existing row and does not insert another item.
       const itemDupCanon = {
         itemKey: 'post_other',
         canonicalId: 'canon1',
         contentHash: 'hash_other',
+        title: 'Updated title',
         link: 'https://inst.com/p/other',
         rawImages: []
       };
@@ -396,8 +398,9 @@ describe('Generator Repository', () => {
 
       const retrieved1 = items.find(i => i.itemKey === 'post1');
       expect(retrieved1.canonicalId).toBe('canon1');
-      expect(retrieved1.contentHash).toBe('hash1');
-      expect(retrieved1.rawImages).toEqual(['img1.jpg']);
+      expect(retrieved1.contentHash).toBe('hash_other');
+      expect(retrieved1.title).toBe('Updated title');
+      expect(retrieved1.rawImages).toEqual([]);
     });
 
     it('enforces retention limit per instance', async () => {

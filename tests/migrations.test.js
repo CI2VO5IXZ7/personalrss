@@ -601,3 +601,143 @@ describe('Remove stock generators migration (0012)', () => {
     expect(sql).not.toContain('notification_queue');
   });
 });
+
+describe('Generator lease and native-id migration (0013)', () => {
+  const allMigrations = [
+    '0001_init.sql',
+    '0002_fix_unique_constraint.sql',
+    '0003_api_usage.sql',
+    '0004_post_meta_and_crawl_status.sql',
+    '0005_personal_info_hub.sql',
+    '0006_rss_secondary_dedupe_indexes.sql',
+    '0007_integrated_output_platform.sql',
+    '0008_drop_legacy_instagram_tables.sql',
+    '0009_remove_push.sql',
+    '0010_remove_bot.sql',
+    '0011_remove_monitor.sql',
+    '0012_remove_stock_generators.sql',
+    '0013_generator_lease_native_id.sql'
+  ];
+
+  function count(db, sql) {
+    return db.prepare(sql).get().count;
+  }
+
+  function sequence(db, table) {
+    const row = db.prepare('SELECT seq FROM sqlite_sequence WHERE name = ?').get(table);
+    return row ? row.seq : null;
+  }
+
+  function seedInstagram(db) {
+    db.exec(`
+      INSERT INTO generator_instances (id, provider_type, instance_key, display_name, config_json, status)
+      VALUES (11, 'instagram', 'jjlin', 'JJ Lin', '{"configVersion":1}', 'active');
+      INSERT INTO generator_items (
+        id, generator_id, item_key, canonical_id, content_hash, title, description_html, link, published_at
+      ) VALUES (
+        41, 11, 'ig-item-1', 'ig-canonical-1', 'ig-hash-1', 'Hello', '<p>Hello</p>',
+        'https://www.instagram.com/p/ig-item-1/', '2026-07-14T04:00:00.000Z'
+      );
+      INSERT INTO generator_status (generator_id, last_result, last_item_count)
+      VALUES (11, 'success', 1);
+    `);
+  }
+
+  it('keeps the 0007 unique content hash index in the original migration', () => {
+    const sql = readMigration('0007_integrated_output_platform.sql');
+    expect(sql).toContain('idx_generator_items_content_hash_unique');
+    expect(readMigration('0013_generator_lease_native_id.sql')).not.toMatch(/DELETE\s+FROM\s+sqlite_sequence/i);
+    expect(readMigration('0013_generator_lease_native_id.sql')).not.toMatch(/DELETE\s+FROM\s+generator_items/i);
+    expect(readMigration('0013_generator_lease_native_id.sql')).not.toMatch(/DELETE\s+FROM\s+generator_instances/i);
+  });
+
+  it('applies 0001 through 0013 on an empty database and drops the content hash unique index', () => {
+    const db = new DatabaseSync(':memory:');
+    expect(() => applyMigrations(db, allMigrations)).not.toThrow();
+
+    const indexes = db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'generator_items'"
+    ).all().map(row => row.name);
+    expect(indexes).not.toContain('idx_generator_items_content_hash_unique');
+    expect(indexes).toContain('idx_generator_items_content_hash');
+    expect(indexes).toContain('idx_generator_items_canonical_unique');
+
+    const columns = db.prepare('PRAGMA table_info(generator_instances)').all().map(row => row.name);
+    expect(columns).toEqual(expect.arrayContaining([
+      'lease_owner',
+      'lease_until',
+      'instance_version',
+      'interval_minutes'
+    ]));
+    expect(count(db, 'SELECT count(*) as count FROM generator_instances')).toBe(0);
+  });
+
+  it('upgrades an existing library without deleting Instagram rows or resetting sequences', () => {
+    const db = new DatabaseSync(':memory:');
+    applyMigrations(db, allMigrations.slice(0, -1));
+    seedInstagram(db);
+
+    const before = {
+      id: 11,
+      itemId: 41,
+      canonical: 'ig-canonical-1',
+      instanceSequence: sequence(db, 'generator_instances'),
+      itemSequence: sequence(db, 'generator_items'),
+      instances: count(db, "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'instagram'")
+    };
+    expect(before).toEqual({
+      id: 11,
+      itemId: 41,
+      canonical: 'ig-canonical-1',
+      instanceSequence: 11,
+      itemSequence: 41,
+      instances: 1
+    });
+
+    applyMigrations(db, ['0013_generator_lease_native_id.sql']);
+
+    const instance = db.prepare(
+      `SELECT id, provider_type, instance_key, instance_version, interval_minutes
+       FROM generator_instances WHERE id = 11`
+    ).get();
+    const item = db.prepare(
+      `SELECT id, item_key, canonical_id, content_hash, title, published_at, published_at_state
+       FROM generator_items WHERE id = 41`
+    ).get();
+    expect(instance).toEqual({
+      id: 11,
+      provider_type: 'instagram',
+      instance_key: 'jjlin',
+      instance_version: 1,
+      interval_minutes: 1
+    });
+    expect(item).toMatchObject({
+      id: 41,
+      item_key: 'ig-item-1',
+      canonical_id: 'ig-canonical-1',
+      content_hash: 'ig-hash-1',
+      title: 'Hello',
+      published_at: '2026-07-14T04:00:00.000Z',
+      published_at_state: 'known'
+    });
+    expect(sequence(db, 'generator_instances')).toBe(11);
+    expect(sequence(db, 'generator_items')).toBe(41);
+    expect(count(db, "SELECT count(*) as count FROM generator_instances WHERE provider_type = 'instagram'")).toBe(1);
+
+    db.exec(`
+      INSERT INTO generator_items (
+        generator_id, item_key, canonical_id, content_hash, title, published_at, published_at_state
+      ) VALUES
+        (11, 'ig-item-2', 'ig-canonical-2', 'same-body', 'Same', '2026-07-14T05:00:00.000Z', 'known'),
+        (11, 'ig-item-3', 'ig-canonical-3', 'same-body', 'Same', '2026-07-14T05:01:00.000Z', 'known');
+    `);
+    expect(count(db, "SELECT count(*) as count FROM generator_items WHERE content_hash = 'same-body'")).toBe(2);
+
+    expect(() => db.exec(`
+      CREATE UNIQUE INDEX idx_generator_items_content_hash_unique
+      ON generator_items(generator_id, content_hash) WHERE content_hash <> '';
+    `)).toThrow(/UNIQUE/);
+    expect(count(db, 'SELECT count(*) as count FROM generator_items WHERE generator_id = 11')).toBe(3);
+    expect(sequence(db, 'generator_items')).toBeGreaterThanOrEqual(41);
+  });
+});

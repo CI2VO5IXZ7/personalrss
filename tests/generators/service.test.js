@@ -21,7 +21,8 @@ function applyAllMigrations(db) {
     '0004_post_meta_and_crawl_status.sql',
     '0005_personal_info_hub.sql',
     '0006_rss_secondary_dedupe_indexes.sql',
-    '0007_integrated_output_platform.sql'
+    '0007_integrated_output_platform.sql',
+    '0013_generator_lease_native_id.sql'
   ];
   for (const file of files) {
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
@@ -159,9 +160,8 @@ describe('Generator Service', () => {
       const result = await service.refresh(db, inst.id);
       expect(result).toEqual({ itemCount: 2, newCount: 2 });
 
-      // Verify next_refresh_at is default 10 minutes from now (clock.now() + 10 mins)
       const updatedInst = await service.get(db, inst.id);
-      expect(updatedInst.nextRefreshAt).toBe('2026-07-14T04:10:00.000Z');
+      expect(updatedInst.nextRefreshAt).toBe('2026-07-14T04:01:00.000Z');
 
       // Verify status row
       const status = await repo.getStatus(db, inst.id);
@@ -220,18 +220,17 @@ describe('Generator Service', () => {
 
       fakeProvider.fetchItems.mockRejectedValueOnce(new Error('Failed to fetch from upstream: secret=superSecret; token=xyz'));
 
-      await expect(service.refresh(db, inst.id))
+      await expect(service.refresh(db, inst.id, { random: () => 0.5 }))
         .rejects.toThrow('Failed to fetch from upstream: secret=superSecret; token=xyz');
 
-      // Verify status is updated with redacted error message
       const status = await repo.getStatus(db, inst.id);
       expect(status.lastResult).toBe('error');
       expect(status.lastError).toBe('Failed to fetch from upstream: secret=***; token=***');
       expect(status.consecutiveFailures).toBe(1);
+      expect(status.lastSuccessAt).toBeNull();
 
-      // Verify next_refresh_at is still scheduled forward by 10 minutes to prevent stuckness
       const updatedInst = await service.get(db, inst.id);
-      expect(updatedInst.nextRefreshAt).toBe('2026-07-14T04:10:00.000Z');
+      expect(updatedInst.nextRefreshAt).toBe('2026-07-14T04:01:00.000Z');
     });
 
     it('validates intervalMinutes and retentionLimit in refresh', async () => {
@@ -292,7 +291,7 @@ describe('Generator Service', () => {
       expect(status.lastSuccessAt).toBe('2026-07-14T04:05:00.000Z');
     });
 
-    it('saves items successfully but fails status update, enabling idempotent retry next round', async () => {
+    it('rolls back item writes when the leased status update fails', async () => {
       const inst = await service.create(db, 'fake', 'key_retry', {}, 'Name Retry');
 
       // Return one item to save
@@ -320,12 +319,9 @@ describe('Generator Service', () => {
 
       db.prepare = originalPrepare;
 
-      // Prove items were saved successfully (Transaction 1 committed)
       const items = await repo.getItems(db, inst.id);
-      expect(items).toHaveLength(1);
-      expect(items[0].itemKey).toBe('item_retry_1');
+      expect(items).toHaveLength(0);
 
-      // Prove nextRefreshAt is still null (Transaction 2 rolled back)
       const updatedInst = await service.get(db, inst.id);
       expect(updatedInst.nextRefreshAt).toBeNull();
     });

@@ -52,12 +52,29 @@ export default {
   async scheduled(event, env, ctx) {
     logInfo('scheduled.triggered', { cron: event.cron });
 
-    await runWithIsolation('generator', () =>
-      runDueGenerators(env.DB, generatorService, {
-        intervalMinutes: 10,
-        retentionLimit: parsePositiveInt(env.CACHE_MAX_POSTS, 100),
-        context: { db: env.DB, fetch: globalThis.fetch, crypto: globalThis.crypto }
-      })
-    );
+    const concurrency = parsePositiveInt(env.REFRESH_CONCURRENCY, 3);
+    const scheduleOptions = {
+      concurrency,
+      retentionLimit: parsePositiveInt(env.CACHE_MAX_POSTS, 100),
+      context: { db: env.DB, fetch: globalThis.fetch, crypto: globalThis.crypto }
+    };
+    if (env.REFRESH_PLATFORM_CONCURRENCY !== undefined && env.REFRESH_PLATFORM_CONCURRENCY !== '') {
+      scheduleOptions.perPlatformConcurrency = parsePositiveInt(env.REFRESH_PLATFORM_CONCURRENCY, concurrency);
+    }
+    await runWithIsolation('generator', async () => {
+      const result = await runDueGenerators(env.DB, generatorService, scheduleOptions);
+      logInfo('scheduled.generator_summary', {
+        attempted: result.attempted,
+        succeeded: result.succeeded,
+        failed: result.failed,
+        rejected: result.rejected,
+        backlog: result.backlog,
+        inFlight: result.inFlight,
+        claimed: result.claimed,
+        skipCounts: result.skipCounts,
+        concurrency: result.concurrency
+      });
+      return result;
+    });
   }
 };
