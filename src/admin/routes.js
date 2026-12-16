@@ -80,7 +80,10 @@ export function createAdminRouter(generatorService) {
       });
       return c.json(result);
     } catch (error) {
-      const status = error?.message?.startsWith('Instance not found:') ? 404 : 500;
+      const message = error?.message || '';
+      const status = message.startsWith('Instance not found:') || message.startsWith('Unsupported provider type:')
+        ? 404
+        : 500;
       return errorResponse(c, error, status);
     }
   });

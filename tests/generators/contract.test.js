@@ -305,7 +305,8 @@ describe('Default Instagram Provider Registry', () => {
     expect(registry.has('instagram')).toBe(true);
     expect(registry.get('instagram')).toBeDefined();
     expect(registry.get('Instagram')).toBe(registry.get('instagram'));
-    expect(registry.types()).toContain('instagram');
+    expect(registry.types()).toEqual(['instagram']);
+    expect(registry.has('stock')).toBe(false);
   });
 
   it('allows explicit injection to isolate tests from the default set', () => {

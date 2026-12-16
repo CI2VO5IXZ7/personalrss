@@ -187,6 +187,34 @@ describe('Generator Scheduler', () => {
     expect(contextsSeen[1].customVal).toBe('hello');
   });
 
+  it('skips unregistered providers without fetching or counting a failure', async () => {
+    await service.create(db, 'fake', 'key1', {}, 'Inst 1');
+    db.exec(`
+      INSERT INTO generator_instances (provider_type, instance_key, display_name, config_json, status)
+      VALUES ('stock', '600519', 'Moutai', '{}', 'active');
+    `);
+
+    const fetch = vi.fn(async (url) => {
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = await runDueGenerators(db, service, { context: { db, fetch } });
+
+    expect(result).toEqual({
+      attempted: 1,
+      succeeded: 1,
+      failed: 0,
+      errorsRedacted: []
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fakeProvider.fetchItems).toHaveBeenCalledTimes(1);
+
+    const stock = await db.prepare(
+      "SELECT next_refresh_at as nextRefreshAt FROM generator_instances WHERE provider_type = 'stock'"
+    ).first();
+    expect(stock.nextRefreshAt).toBeNull();
+  });
+
   it('throws an error if due query result is not an array', async () => {
     const originalRepository = service.repository;
     service.repository = {
