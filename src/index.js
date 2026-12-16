@@ -8,16 +8,39 @@ import { createGeneratorRegistry } from './generators/registry.js';
 import { runDueGenerators } from './generators/core/scheduler.js';
 import { logError, logInfo } from './log.js';
 import { redactText } from './security/url.js';
-import adminRouter from './admin/routes.js';
+import { createAdminRouter } from './admin/routes.js';
 import adminPage from './admin/page.js';
+import { adminStyle } from './admin/style.js';
+import { adminScript } from './admin/client.js';
 
 const app = new Hono();
 
 const generatorRegistry = createGeneratorRegistry();
 const generatorService = new GeneratorService(generatorRegistry, generatorRepository, generatorRenderer);
 
+const adminRouter = createAdminRouter(generatorService);
+const adminHeaders = {
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer'
+};
+
 app.get('/', c => c.text('Not Found', 404));
-app.get('/admin', c => c.html(adminPage));
+app.get('/admin', c => {
+  c.header('Content-Type', 'text/html; charset=utf-8');
+  for (const [key, value] of Object.entries(adminHeaders)) c.header(key, value);
+  return c.body(adminPage);
+});
+app.get('/admin/app.css', c => {
+  for (const [key, value] of Object.entries(adminHeaders)) c.header(key, value);
+  return c.body(adminStyle, 200, { 'Content-Type': 'text/css; charset=utf-8' });
+});
+app.get('/admin/app.js', c => {
+  for (const [key, value] of Object.entries(adminHeaders)) c.header(key, value);
+  return c.body(adminScript, 200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+});
 
 app.get('/img', handleImageProxy);
 app.get('/media', handleMediaProxy);

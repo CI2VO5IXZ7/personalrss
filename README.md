@@ -20,7 +20,7 @@ PersonalRSS 是一个基于 Cloudflare Workers + D1 的轻量 RSS 生成平台�
 ```
 
 - **Generator**：从 Instagram 公开主页抓取帖子，生成标准 RSS 2.0 订阅源（`/feeds/<id>.xml`）
-- **Web Admin**：暗色主题 Web 管理面板，支持添加/暂停/恢复/删除 Generator，手动刷新
+- **Web Admin**：中文单用户管理面板。管理令牌只放在页面内存中，刷新后需要重新登录。新建公开 feed 必须勾选确认：任何拿到链接的人都可以访问。字段名是 `publicAccessConfirmed: true`。
 - **Proxy**：图片和视频代理，绕过 Instagram CDN 防盗链
 
 ---

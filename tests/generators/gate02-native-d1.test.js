@@ -113,6 +113,26 @@ describe('G02-R02 native D1 batch lease clock', () => {
     expect((await repo.getStatus(db, instance.id)).lastResult).toBe('success');
   });
 
+  it('does not write a refresh that is still in flight after pause', async () => {
+    const instance = await seed(db, 'native-pause-race');
+    const lease = await repo.claimLease(db, instance.id, {
+      owner: 'native-pause-owner',
+      nowIso: new Date().toISOString(),
+      leaseUntil: new Date(Date.now() + 60_000).toISOString(),
+      requireDue: false
+    });
+
+    expect(await repo.updateInstance(db, instance.id, { status: 'paused' })).toBe(true);
+    const committed = await repo.commitRefresh(db, instance.id, commitArgs(instance.id, lease, 'stale-after-pause'));
+
+    expect(committed.committed).toBe(false);
+    expect(committed.insertedCount).toBe(0);
+    const items = await repo.getItems(db, instance.id, 10);
+    expect(items.map(item => item.itemKey)).toEqual(['old-b', 'old-a']);
+    expect((await repo.getInstance(db, instance.id)).status).toBe('paused');
+    expect((await repo.getStatus(db, instance.id)).lastSuccessAt).toBe('2026-07-14T03:30:00.000Z');
+  });
+
   it('rejects an expired lease that nobody else took over', async () => {
     const instance = await seed(db, 'native-expired');
     const lease = await repo.claimLease(db, instance.id, {

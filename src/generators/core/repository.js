@@ -199,6 +199,29 @@ export async function listInstances(db, { providerType, status } = {}) {
   return (results || []).map(row => mapInstance(row));
 }
 
+export async function listAdminInstances(db) {
+  const { results } = await db.prepare(
+    `SELECT i.id, i.provider_type as providerType, i.instance_key as instanceKey,
+            i.display_name as displayName, i.config_json as configJson, i.status,
+            i.next_refresh_at as nextRefreshAt, i.created_at as createdAt, i.updated_at as updatedAt,
+            i.lease_owner as leaseOwner, i.lease_until as leaseUntil,
+            i.instance_version as instanceVersion, i.interval_minutes as intervalMinutes,
+            s.last_success_at as lastSuccessAt, s.last_error as lastError, s.last_result as lastResult,
+            (SELECT MAX(discovered_at) FROM generator_items WHERE generator_id = i.id) as lastDiscoveredAt
+     FROM generator_instances i
+     LEFT JOIN generator_status s ON s.generator_id = i.id
+     ORDER BY i.id ASC`
+  ).all();
+  return (results || []).map(row => ({
+    ...mapInstance(row),
+    lastSuccessAt: row.lastSuccessAt || null,
+    lastError: row.lastError || '',
+    lastResult: row.lastResult || '',
+    lastDiscoveredAt: row.lastDiscoveredAt || null,
+    credentialHealth: 'unknown'
+  }));
+}
+
 export async function updateInstance(db, id, updates = {}) {
   const { displayName, config, status, nextRefreshAt, intervalMinutes } = updates;
   const fields = [];

@@ -18,11 +18,17 @@ describe('Admin API', () => {
     env = { DB: db, ADMIN_TOKEN: 'test-admin-token', CACHE_MAX_POSTS: '25' };
     generatorService = {
       list: vi.fn(),
+      listForAdmin: vi.fn(),
+      describeProviders: vi.fn(() => []),
       create: vi.fn(),
       refresh: vi.fn(),
       pause: vi.fn(),
       resume: vi.fn(),
-      remove: vi.fn()
+      remove: vi.fn(),
+      get: vi.fn(),
+      updateSettings: vi.fn(),
+      listStoredItems: vi.fn(),
+      validateDraft: vi.fn()
     };
     router = createAdminRouter(generatorService);
   });
@@ -35,7 +41,7 @@ describe('Admin API', () => {
 
     expect(missing.status).toBe(401);
     expect(mismatched.status).toBe(401);
-    expect(await missing.json()).toEqual({ error: 'Unauthorized' });
+    expect(await missing.json()).toEqual({ error: 'Unauthorized', code: 'unauthorized' });
     expect(generatorService.list).not.toHaveBeenCalled();
   });
 
@@ -49,14 +55,18 @@ describe('Admin API', () => {
   });
 
   it('lists generator instances', async () => {
-    const generators = [{ id: 1, providerType: 'instagram', instanceKey: 'example', status: 'active' }];
-    generatorService.list.mockResolvedValue(generators);
+    const payload = {
+      generators: [{ id: 1, providerType: 'instagram', instanceKey: 'example', status: 'active' }],
+      summary: { active: 1, paused: 0, attention: 0, total: 1 }
+    };
+    generatorService.listForAdmin.mockResolvedValue(payload);
 
     const response = await request('/api/generators');
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(generators);
-    expect(generatorService.list).toHaveBeenCalledWith(db);
+    expect(await response.json()).toEqual(payload);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(generatorService.listForAdmin).toHaveBeenCalledWith(db);
   });
 
   it('creates a generator from the JSON body', async () => {
@@ -65,12 +75,46 @@ describe('Admin API', () => {
 
     const response = await request('/api/generators', {
       method: 'POST',
-      body: JSON.stringify({ type: 'instagram', instanceKey: 'jjlin', displayName: 'JJ Lin' })
+      body: JSON.stringify({
+        type: 'instagram',
+        instanceKey: 'jjlin',
+        displayName: 'JJ Lin',
+        publicAccessConfirmed: true
+      })
     });
 
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual(created);
-    expect(generatorService.create).toHaveBeenCalledWith(db, 'instagram', 'jjlin', {}, 'JJ Lin');
+    expect(generatorService.create).toHaveBeenCalledWith(
+      db,
+      'instagram',
+      'jjlin',
+      { publicAccessConfirmed: true },
+      'JJ Lin',
+      {}
+    );
+  });
+
+  it('refuses to create a public feed without explicit confirmation', async () => {
+    const response = await request('/api/generators', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'instagram', instanceKey: 'jjlin', displayName: 'JJ Lin' })
+    });
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).code).toBe('public_access_unconfirmed');
+    expect(generatorService.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects cross-site writes', async () => {
+    const response = await request('/api/generators', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example' },
+      body: JSON.stringify({ type: 'instagram', instanceKey: 'jjlin', publicAccessConfirmed: true })
+    });
+
+    expect(response.status).toBe(403);
+    expect(generatorService.create).not.toHaveBeenCalled();
   });
 
   it('validates the create body', async () => {
@@ -132,7 +176,7 @@ describe('Admin API', () => {
     const response = await request('/api/generators/4/refresh', { method: 'POST' });
 
     expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'Unsupported provider type: stock' });
+    expect(await response.json()).toEqual({ error: 'Unsupported provider type: stock', code: 'not_found' });
   });
 
   it('returns 404 when a lifecycle operation does not find the generator', async () => {
@@ -141,17 +185,23 @@ describe('Admin API', () => {
     const response = await request('/api/generators/99/pause', { method: 'POST' });
 
     expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'Generator not found' });
+    expect(await response.json()).toEqual({ error: 'Generator not found', code: 'not_found' });
   });
 
   it('returns the total generator count', async () => {
-    generatorService.list.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    generatorService.listForAdmin.mockResolvedValue({
+      generators: [{ id: 1 }, { id: 2 }, { id: 3 }],
+      summary: { total: 3, active: 3, paused: 0, attention: 0 }
+    });
 
     const response = await request('/api/status');
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ generators: 3 });
-    expect(generatorService.list).toHaveBeenCalledWith(db);
+    expect(await response.json()).toEqual({
+      generators: 3,
+      summary: { total: 3, active: 3, paused: 0, attention: 0 }
+    });
+    expect(generatorService.listForAdmin).toHaveBeenCalledWith(db);
   });
 
   it('rejects invalid generator IDs before calling the service', async () => {
